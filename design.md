@@ -2700,13 +2700,22 @@ import rmda.ovito; f3 = rmda.ovito.from_ovito(data); rmda.ovito.to_ovito(f3, dat
 **Packaging:** the root `pyproject.toml` (maturin, `python-source = crates/rmda-py/python`,
 `module-name = rmda._rmda`) with the crate's `abi3` feature (`pyo3/abi3-py39`): `maturin build --release`
 writes one `cp39-abi3` wheel holding the `rmda` package (`__init__.py`, `ovito.py`), the extension and the
-`rmda` console script (numpy a dependency, `[ase]` extra). `cargo build -p rmda-py` still builds the
+`rmda` console script (numpy a dependency; `[ase]` and `[ovito]` extras). `cargo build -p rmda-py` still builds the
 version-specific module the staged-module tests use. `python_bindings.rs::abi3_wheel_installs_and_passes_parity`
 installs a fresh wheel into a venv and runs `python_parity.py --installed` against it; it skips without a
 wheel newer than the binding source.
 
+**Release:** the version is the workspace `version` in the root `Cargo.toml` (`rmda.__version__`,
+`rmda --version`). A pushed `vX.Y.Z` tag runs `.github/workflows/release.yml`, which builds and smoke-tests,
+each in a clean virtualenv, the manylinux2014 x86_64 wheel (with Python 3.9, the oldest supported), the
+macOS arm64/x86_64 and Windows x86_64 wheels (Python 3.12), the sdist, and the `rmda` CLI binary built in
+the manylinux2014 container (glibc ≥ 2.17). Once every wheel and the sdist pass and the tag names the
+version built, its `publish` job uploads them to PyPI by trusted publishing (OpenID Connect, GitHub
+environment `pypi`; no stored token). The CLI binary stays a workflow artifact, attached to the GitHub
+release by hand. A run started by hand builds without publishing. PyPI accepts each version once.
+
 **Open:** no `read_series` or `.to_pandas()`; no binding layer generated from a registry; macOS and Windows
-wheels are built by the release workflow but not yet verified on those systems (the core and CLI
+wheels are smoke-tested only on the release workflow's runners (the core and CLI
 type-check for both targets); no aarch64 Linux wheel; the OVITO modifiers are tested with the `ovito`
 module, not yet in OVITO Pro's GUI; a running analysis cannot be cancelled from OVITO.
 

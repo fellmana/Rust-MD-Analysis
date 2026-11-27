@@ -3104,7 +3104,7 @@ Python threads keep running; the analysis itself runs on the pool
 message, so a refusal reads the same in Python as on the command line.
 
 **Open.** Wheels: `.github/workflows/release.yml` builds the abi3 wheels and publishes
-them to PyPI on a version tag (README, *Releasing*). Python-side mutation of a frame's columns (`f.set`) is not offered; analyses run on the frame they are handed —
+them to PyPI on a version tag (design.md §22, *Release*). Python-side mutation of a frame's columns (`f.set`) is not offered; analyses run on the frame they are handed —
 `iread` and `Pipeline` are how you walk a trajectory. See design.md, *Python
 bindings*, for the intended surface.
 
