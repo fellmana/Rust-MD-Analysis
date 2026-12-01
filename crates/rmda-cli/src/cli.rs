@@ -671,8 +671,8 @@ pub(crate) enum Cmd {
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
         /// With --out: also write each frame's vacancies.xyz and
-        /// interstitials.xyz (and non_lattice.xyz) under <out>/defects/, laid out
-        /// by --defects-layout.
+        /// interstitials.xyz (and non_lattice.xyz, gb_atoms.xyz) under
+        /// <out>/defects/, laid out by --defects-layout.
         #[arg(long)]
         defects_xyz: bool,
         /// Element of each atom type, in type order (`--elements V W` makes
@@ -695,6 +695,16 @@ pub(crate) enum Cmd {
         /// codes). Needs `--defects DIR`, or `--out DIR` with `--defects-xyz`.
         #[arg(long)]
         non_lattice_atoms: bool,
+        /// Also write gb_atoms.xyz beside the defect files: every atom in the
+        /// grain-boundary zone the census counts gb_vacancies and
+        /// gb_interstitials over (within --boundary-width of an atom of
+        /// another grain, or in no grain), with its grain's id (stable with
+        /// --segment in a series; -1 for no grain).
+        ///
+        /// Needs `--defects DIR`, or `--out DIR` with `--defects-xyz`; not
+        /// with --ws-reference, whose zone is the reference's sites.
+        #[arg(long)]
+        gb_atoms: bool,
         /// With --out: discard existing tables instead of resuming.
         #[arg(long)]
         overwrite: bool,

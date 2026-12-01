@@ -427,6 +427,72 @@ fn non_lattice_atoms_shell_every_interior_vacancy() {
     assert!(!ok && err.contains("--defects"), "{err}");
 }
 
+#[test]
+fn gb_atoms_are_the_boundary_zone_the_census_counts() {
+    let a = 3.165;
+    let dir = tempdir("gb_atoms");
+    let input = dir.join("slab.xyz");
+    // One BCC slab split into two grains by regions at z = 17 Å: the
+    // boundary zone is the atoms within the boundary width of that plane.
+    std::fs::write(&input, slab(8, 8, a, &[])).unwrap();
+    let out_dir = dir.join("defects");
+    let table = dir.join("grains.csv");
+    let (out, err, ok) = rmda(&[
+        "defects",
+        input.to_str().unwrap(),
+        "--region",
+        "z <= 17",
+        "--region",
+        "z > 17",
+        "--boundary-width",
+        "3",
+        "--table",
+        table.to_str().unwrap(),
+        "--defects",
+        out_dir.to_str().unwrap(),
+        "--gb-atoms",
+    ]);
+    assert!(ok, "{out}\n{err}");
+
+    let gb = std::fs::read_to_string(out_dir.join("gb_atoms.xyz")).unwrap();
+    let header = gb.lines().nth(1).unwrap();
+    assert!(
+        header.contains("id:I:1:type:I:1:StructureType:I:1:grain:I:1"),
+        "{header}"
+    );
+    let rows: Vec<&str> = gb.lines().skip(2).filter(|l| !l.is_empty()).collect();
+    let n: usize = gb.lines().next().unwrap().parse().unwrap();
+    assert_eq!(n, rows.len());
+    assert!(n > 0, "a two-grain slab has a boundary zone");
+    let mut grains = std::collections::BTreeSet::new();
+    for row in &rows {
+        let c: Vec<&str> = row.split_whitespace().collect();
+        let z: f64 = c[3].parse().unwrap();
+        assert!((z - 17.0).abs() <= 3.0 + a, "far from the boundary: {row}");
+        grains.insert(c[7].to_owned());
+    }
+    assert_eq!(
+        grains.len(),
+        2,
+        "both grains have a side of the seam: {grains:?}"
+    );
+
+    // The same atoms the census puts in the boundary class: the table's
+    // gb_atoms summed over the grains.
+    let t = std::fs::read_to_string(&table).unwrap();
+    let mut lines = t.lines();
+    let cols: Vec<&str> = lines.next().unwrap().split(',').collect();
+    let k = cols.iter().position(|c| *c == "gb_atoms").unwrap();
+    let total: usize = lines
+        .map(|l| l.split(',').nth(k).unwrap().parse::<usize>().unwrap())
+        .sum();
+    assert_eq!(total, n, "{t}");
+
+    // Without a place to write it, the flag is an error, not a no-op.
+    let (_, err, ok) = rmda(&["defects", input.to_str().unwrap(), "--gb-atoms"]);
+    assert!(!ok && err.contains("--defects"), "{err}");
+}
+
 /// A free-standing BCC block of `n`³ cells, bent about the y axis by
 /// `kappa` radians per Å along x, with the atoms of `skip` removed and
 /// `extra` atoms added (Cartesian, before bending).

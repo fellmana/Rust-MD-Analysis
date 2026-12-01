@@ -1421,6 +1421,19 @@ how many non-lattice atoms lie within the grain's first shell of the vacancy (BC
   (its unrelaxed boundaries are rough). Large grains have a much smaller boundary
   fraction, but expect a large file at 10⁸ atoms.
 
+**The grain-boundary atoms** (`--gb-atoms`): also writes `gb_atoms.xyz`, every atom
+in the boundary zone that the `gb_*` counts are taken over: within
+`--boundary-width` (default 1.5 first-neighbour distances) of an atom of another
+grain, and every atom in no grain. It has the same columns as `non_lattice.xyz`
+(`id`, `type`, `StructureType`, `grain`); `grain` is the stable id in a tracked
+series and −1 for an atom in no grain. Summed over grains, the table's `gb_atoms`
+counts the rows whose grain was measured. Use it for the boundary network itself
+(where the seams are, how they move between frames) and to place the `boundary`
+vacancies and interstitials on it. It is much smaller than `non_lattice.xyz`,
+which also lists every defect's shell and every dislocation core: on the 128M-atom
+W polycrystal (3 grains) the census's zone holds about 2.2M atoms, 1.7 % of the frame. Not available with
+`--ws-reference`, whose boundary zone is made of the reference's sites.
+
 **Regions cut through a crystal make a boundary class.** The boundary class is
 bookkeeping (§2.9), and a region boundary is a boundary. Cutting the
 single crystal above into two regions leaves the interior clean but puts
@@ -1487,6 +1500,7 @@ layers become three grains and are each counted.
 | `--defects-layout dirs\|files\|append` | with `--out`, implies `--defects-xyz`. `dirs` (default): `defects/<index>/vacancies.xyz`. `files`: `defects/vacancies-<index>.xyz`. `append`: one `defects/vacancies.xyz` with every frame in turn, which OVITO reads as a trajectory. Each frame's comment line carries `index=<index>` |
 | `--elements E1 E2 …` | element of atom types 1, 2, … for the species column of `interstitials.xyz` and `non_lattice.xyz`. Types not named take the file's own labels, then the element whose standard atomic weight matches the type's mass in a data file's `Masses` section (`183.84` → W, `50.9415` → V), else `X` |
 | `--non-lattice-atoms` | also write `non_lattice.xyz` beside the defect files, and a `non_lattice_shell` column in `vacancies.xyz`; needs `--defects`, or `--out` with `--defects-xyz` |
+| `--gb-atoms` | also write `gb_atoms.xyz` beside the defect files: the atoms of the grain-boundary zone the `gb_*` counts are taken over, with their grain; needs `--defects`, or `--out` with `--defects-xyz`; not with `--ws-reference` |
 | `--overwrite` | with `--out`: discard the existing tables instead of resuming |
 
 `-o` is refused with an error naming `--table`, `--defects` and `--out`: the per-atom
@@ -1680,7 +1694,7 @@ given. Two files with the same index are refused.
 | `clusters.csv` | defect cluster per file | `file_index, file, timestep, cluster, grain, multi_grain, size, vacancies, interstitials, net, cx, cy, cz` (`net` = I − V; centre wrapped into the box); with `--antisites` also `antisites`, and antisite-only clusters as extra rows |
 | `grain_events.csv` | grain event per file (with `--segment`) | `file_index, file, timestep, event, stable, other` |
 | `run.txt` | — | the settings that change results, one line |
-| `defects/` | file (with `--defects-xyz`) | `vacancies`, `interstitials`, and `non_lattice` with `--non-lattice-atoms`, as `<index>/vacancies.xyz`, `vacancies-<index>.xyz` or one appended `vacancies.xyz` (see `--defects-layout`). On resume an appended file drops any frame whose summary row is missing; `--overwrite` deletes it |
+| `defects/` | file (with `--defects-xyz`) | `vacancies`, `interstitials`, `non_lattice` with `--non-lattice-atoms` and `gb_atoms` with `--gb-atoms`, as `<index>/vacancies.xyz`, `vacancies-<index>.xyz` or one appended `vacancies.xyz` (see `--defects-layout`). On resume an appended file drops any frame whose summary row is missing; `--overwrite` deletes it |
 
 **Grain tracking** (with `--segment`): `stable_grain` in `grains.csv` and
 `grain` in `clusters.csv` and the marker files are stable ids, carried across

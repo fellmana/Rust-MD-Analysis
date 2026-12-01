@@ -527,6 +527,7 @@ pub(crate) fn method_a(ctx: &Ctx) -> Result<()> {
         segment: segment.then(rmda_core::analysis::grain_seg::SegConfig::default),
         cluster_cutoff: None,
         non_lattice: false,
+        gb_atoms: false,
         antisites: false,
         elements: Vec::new(),
     };

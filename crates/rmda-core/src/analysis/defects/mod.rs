@@ -326,6 +326,11 @@ pub struct DefectsResult {
     pub antisites: Vec<Antisite>,
     /// Per atom: distance to its site, `NaN` where its grain was not measured.
     pub displacement: Vec<f32>,
+    /// Per atom: in the grain-boundary zone, the class the `boundary` counts
+    /// are taken over: within the boundary width of an atom of another grain,
+    /// or in no grain. Empty under an explicit reference, whose zone is the
+    /// reference's sites, not the current atoms.
+    pub boundary: Vec<bool>,
 }
 
 impl DefectsResult {
@@ -780,6 +785,7 @@ pub fn run_typed(
         }
         result.grains.push(rep);
     }
+    result.boundary = boundary;
     Ok(result)
 }
 

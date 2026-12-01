@@ -63,6 +63,8 @@ pub struct DefectsArgs {
     pub cluster_cutoff: Option<f64>,
     /// Also write `non_lattice.xyz` beside the defect files.
     pub non_lattice: bool,
+    /// Also write `gb_atoms.xyz` beside the defect files.
+    pub gb_atoms: bool,
     /// Count antisites (`--antisites`).
     pub antisites: bool,
     /// Element of each atom type, in order (`--elements`); types beyond it
@@ -168,7 +170,13 @@ pub enum DefectsLayout {
 }
 
 /// The defect files a frame writes.
-const DEFECT_FILES: [&str; 4] = ["vacancies", "interstitials", "non_lattice", "antisites"];
+const DEFECT_FILES: [&str; 5] = [
+    "vacancies",
+    "interstitials",
+    "non_lattice",
+    "antisites",
+    "gb_atoms",
+];
 
 /// The shared per-frame settings (`rmda_core::analysis::defects::frame`) of
 /// these arguments: grains from regions, else a column, else one grain.
@@ -244,6 +252,9 @@ struct FrameOutput {
     /// With `--non-lattice-atoms`: (atom, PTM structure, grain label) of every
     /// atom not on its grain's lattice.
     non_lattice: Option<Vec<(u32, u8, i32)>>,
+    /// With `--gb-atoms`: (atom, PTM structure, grain label) of every atom in
+    /// the grain-boundary zone.
+    gb_atoms: Option<Vec<(u32, u8, i32)>>,
     /// With `--non-lattice-atoms`: per vacancy, how many of its first-shell
     /// neighbour positions hold a non-lattice atom.
     vacancy_shell: Option<Vec<u8>>,
@@ -333,6 +344,21 @@ fn analyse_frame(
         Some(atoms) => Some(vacancy_shell(f, atoms, &out.result, par)?),
         None => None,
     };
+    let gb_atoms = a.gb_atoms.then(|| {
+        out.result
+            .boundary
+            .iter()
+            .enumerate()
+            .filter(|(_, &b)| b)
+            .map(|(i, _)| {
+                let s = out
+                    .ptm
+                    .as_ref()
+                    .map_or(structure::OTHER as u8, |p| p[i].structure);
+                (i as u32, s, out.grains[i])
+            })
+            .collect()
+    });
     Ok(FrameOutput {
         result: out.result,
         clusters: out.clusters,
@@ -341,6 +367,7 @@ fn analyse_frame(
         stable: out.stable,
         events: out.events,
         non_lattice,
+        gb_atoms,
         vacancy_shell,
         ws_sites: out.ws_sites,
         antisites: out.antisites,
@@ -483,7 +510,7 @@ pub fn run(f: &Frame, a: &DefectsArgs, par: &Par) -> Result<bool> {
             std::fs::write(d.join(format!("{n}.xyz")), text)?;
         }
         eprintln!(
-            "defects: vacancies.xyz{}{} and interstitials.xyz written to {}",
+            "defects: vacancies.xyz{}{}{} and interstitials.xyz written to {}",
             if out.non_lattice.is_some() {
                 ", non_lattice.xyz"
             } else {
@@ -491,6 +518,11 @@ pub fn run(f: &Frame, a: &DefectsArgs, par: &Par) -> Result<bool> {
             },
             if out.antisites.is_some() {
                 ", antisites.xyz"
+            } else {
+                ""
+            },
+            if out.gb_atoms.is_some() {
+                ", gb_atoms.xyz"
             } else {
                 ""
             },
@@ -1580,7 +1612,36 @@ fn defect_xyz(
             )
             .unwrap();
         }
-        files.push(("non_lattice", w));
+        files.push(("non_lattice", std::mem::take(&mut w)));
+    }
+    if let Some(atoms) = &out.gb_atoms {
+        writeln!(w, "{}", atoms.len()).unwrap();
+        writeln!(
+            w,
+            "{head} Properties=species:S:1:pos:R:3:id:I:1:type:I:1:StructureType:I:1:grain:I:1"
+        )
+        .unwrap();
+        for &(i, s, g) in atoms {
+            let i = i as usize;
+            let p = f.particles.positions[i];
+            let t = f.particles.types[i];
+            let label = names
+                .get((t as usize).saturating_sub(1))
+                .map_or("X", String::as_str);
+            writeln!(
+                w,
+                "{label} {} {} {} {} {} {} {}",
+                p[0],
+                p[1],
+                p[2],
+                f.particles.ids[i],
+                t,
+                s,
+                out.stable_id(g)
+            )
+            .unwrap();
+        }
+        files.push(("gb_atoms", w));
     }
     files
 }
@@ -1657,6 +1718,7 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
         defects_layout,
         elements,
         non_lattice_atoms,
+        gb_atoms,
         overwrite,
         shard,
         cluster_cutoff,
@@ -1686,6 +1748,18 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
         return Err(rmda_core::error::Error::invalid(
             "--non-lattice-atoms writes beside the defect files: give --defects DIR, \
                  or --out DIR with --defects-xyz",
+        ));
+    }
+    if *gb_atoms && !writes_defect_files {
+        return Err(rmda_core::error::Error::invalid(
+            "--gb-atoms writes beside the defect files: give --defects DIR, \
+                 or --out DIR with --defects-xyz",
+        ));
+    }
+    if *gb_atoms && ws_reference.is_some() {
+        return Err(rmda_core::error::Error::invalid(
+            "--gb-atoms is not available with --ws-reference: the boundary zone there \
+                 is the reference's sites, not the current atoms",
         ));
     }
     let ws = match ws_reference {
@@ -1732,6 +1806,7 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
         }),
         cluster_cutoff: *cluster_cutoff,
         non_lattice: *non_lattice_atoms,
+        gb_atoms: *gb_atoms,
         antisites: *antisites,
         elements: elements.clone(),
     };
