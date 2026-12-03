@@ -1073,6 +1073,22 @@ scale to 10⁸ atoms, and it stays close to OVITO's semantics.
 1. **Crystallites.** Edges with θ < θ_core (default 2°) are joined in parallel in a lock-free union-find
    whose roots are component minima, so the result is deterministic. This reduces 10⁸ nodes to about
    10³–10⁵.
+
+   This step is itself a flood fill, so it can bridge what step 3 was built to keep apart. In a relaxed
+   polycrystal the lattice between the dislocations of a 10–20° boundary bends from one grain's
+   orientation to the other's and stays BCC; a chain of 1–2° bonds crosses it. On the 128M W polycrystal
+   (32 grains, frame 0 of tabgap-32) θ_core = 2° gave 24 grains, its five largest each two to five of
+   OVITO's grains 9.5–27° apart (ARI 0.62 against OVITO's automatic segmentation); 1° gave 34 grains,
+   still joining the 9.5° pair; 0.5° gave 32 with OVITO's sizes to 0.1 %. The synthetic boundaries of
+   the validation tests are sharp, so none had caught it. A smaller θ_core everywhere fragments the
+   interiors (thermal noise is ~1°) and leaves step 3 more nodes, and no fixed value is safe for every
+   gradient. So the step is adaptive (`SPLIT_ROUNDS`): a crystallite with at least `min_size` atoms more
+   than `threshold`/2 from its own symmetry-aligned mean, which no grain of `threshold` can hold, is
+   regrown inside itself with θ_core halved, at most three times. Interior crystallites keep 2°; a bridge
+   is cut at the angle its gradient needs. A bent grain or a damaged region whose spread passes the
+   limit is split too, and step 3 joins the pieces again by their means: a bounded cost, not a change of
+   answer. The count is `segment_crystallites_split`. Test: `tests/grain_seg_bridging.rs` (a 12° pair
+   joined by a 30 Å graded band: one grain without the split, two with it).
 2. **Crystallite graph.** Per crystallite: size, structure, symmetry-aligned **mean orientation**. Per
    pair: the bond count.
 3. **Merge** in order of the disorientation between the clusters' *current mean* orientations (not the

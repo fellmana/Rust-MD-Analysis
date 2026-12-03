@@ -52,6 +52,7 @@ pub fn print_summary(s: &Segmentation) {
     let assigned = s.grain.iter().filter(|&&g| g >= 0).count();
     println!("segment_grains: {}", s.grains.len());
     println!("segment_crystallites: {}", s.n_crystallites);
+    println!("segment_crystallites_split: {}", s.split_crystallites);
     println!("segment_atoms_assigned: {assigned}");
     println!("segment_atoms_unassigned: {}", s.grain.len() - assigned);
     println!("segment_atoms_adopted: {}", s.adopted);

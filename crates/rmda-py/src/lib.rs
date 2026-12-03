@@ -2234,12 +2234,13 @@ fn ws(
     summary_dict(py, &sum)?.into_py_any(py)
 }
 
-/// The five scalars `rmda segment` prints, which `rmda defects --segment`
+/// The six scalars `rmda segment` prints, which `rmda defects --segment`
 /// prints too.
 fn segment_scalars(d: &Bound<'_, PyDict>, s: &Segmentation) -> PyResult<()> {
     let assigned = s.grain.iter().filter(|&&g| g >= 0).count();
     d.set_item("segment_grains", s.grains.len())?;
     d.set_item("segment_crystallites", s.n_crystallites)?;
+    d.set_item("segment_crystallites_split", s.split_crystallites)?;
     d.set_item("segment_atoms_assigned", assigned)?;
     d.set_item("segment_atoms_unassigned", s.grain.len() - assigned)?;
     d.set_item("segment_atoms_adopted", s.adopted)?;

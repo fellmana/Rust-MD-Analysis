@@ -3,7 +3,10 @@
 //! 1. **Crystallites.** Each crystalline atom is bonded to its first-shell
 //!    nearest neighbours of the same structure (12 for FCC/HCP, 14 for BCC, 6 for SC)
 //!    when their disorientation is below `core_angle`. A concurrent
-//!    union-find over those bonds gives orientation-coherent patches.
+//!    union-find over those bonds gives orientation-coherent patches. Those
+//!    chains are unbounded, so a crystallite with `min_size` atoms more than
+//!    `threshold`/2 from its mean (one that bridged a boundary through a bent
+//!    lattice) is regrown with half the core angle, up to three times.
 //! 2. **Crystallite graph.** Bonds between different crystallites are
 //!    aggregated per pair, and each crystallite gets a symmetry-aligned mean
 //!    orientation.
@@ -126,6 +129,9 @@ pub struct Segmentation {
     pub grains: Vec<GrainInfo>,
     pub pairs: Vec<GrainPair>,
     pub n_crystallites: usize,
+    /// Crystallites regrown with a smaller core angle because they spanned
+    /// more than half the merge threshold (counted once per round).
+    pub split_crystallites: usize,
     /// Atoms that took a grain in the adoption pass.
     pub adopted: usize,
     /// `SegMode::Auto`: the automatic merge threshold, `ln` of the node pair
@@ -329,13 +335,21 @@ pub fn segment(
         return segment_auto(&index, positions, ptm, cfg, par, &groups);
     }
 
-    // 1. Crystallites.
-    let parent: Vec<AtomicU32> = (0..n as u32).map(AtomicU32::new).collect();
-    {
+    // 1. Crystallites: union-find over bonds below the core angle. Within
+    // `keep = (cid, bad)` only the atoms of the `bad` crystallites are
+    // regrown, each inside its own crystallite; the others stay singletons
+    // here and get their old root back from the caller.
+    let grow = |angle: f64, keep: Option<(&[u32], &[bool])>| -> Vec<u32> {
         let _t = crate::prof::StageTimer::start("seg.crystallites");
+        let parent: Vec<AtomicU32> = (0..n as u32).map(AtomicU32::new).collect();
         par.for_each(n, |i| {
             if !crystalline(i) {
                 return;
+            }
+            if let Some((cid, bad)) = keep {
+                if !bad[cid[i] as usize] {
+                    return;
+                }
             }
             thread_local! {
                 static BUF: std::cell::RefCell<(KnnScratch, Vec<crate::neighbor::knn::Nbr>)> =
@@ -349,33 +363,110 @@ pub fn segment(
                 index.knn(i, positions[i], shell(st), s, nb);
                 for &(j, _, _) in nb.iter() {
                     let j = j as usize;
-                    if j > i && structure_of(j) == st && crystalline(j) {
-                        let d = orient::disorientation(&qi, &q(j), g);
-                        if d < cfg.core_angle {
-                            union(&parent, i as u32, j as u32);
-                        }
+                    if j > i
+                        && structure_of(j) == st
+                        && crystalline(j)
+                        && keep.map_or(true, |(cid, _)| cid[j] == cid[i])
+                        && orient::disorientation(&qi, &q(j), g) < angle
+                    {
+                        union(&parent, i as u32, j as u32);
                     }
                 }
             });
         });
-    }
-    let root: Vec<u32> = (0..n as u32).map(|i| find(&parent, i)).collect();
-    drop(parent);
+        (0..n as u32).map(|i| find(&parent, i)).collect()
+    };
     // Dense crystallite ids in order of their root (= minimum atom index).
-    let mut cid = vec![u32::MAX; n];
-    let mut roots: Vec<u32> = Vec::new();
-    for i in 0..n {
-        if crystalline(i) && root[i] as usize == i {
-            cid[i] = roots.len() as u32;
-            roots.push(i as u32);
+    let dense = |root: &[u32]| -> (Vec<u32>, Vec<u32>) {
+        let mut cid = vec![u32::MAX; n];
+        let mut roots: Vec<u32> = Vec::new();
+        for i in 0..n {
+            if crystalline(i) && root[i] as usize == i {
+                cid[i] = roots.len() as u32;
+                roots.push(i as u32);
+            }
         }
-    }
-    for i in 0..n {
-        if crystalline(i) {
-            cid[i] = cid[root[i] as usize];
+        for i in 0..n {
+            if crystalline(i) {
+                cid[i] = cid[root[i] as usize];
+            }
         }
+        (cid, roots)
+    };
+    // Symmetry-aligned mean orientation per crystallite. Fixed-size chunks
+    // merged in order, so the sums do not depend on the thread count.
+    let crystallite_means = |cid: &[u32], roots: &[u32]| -> Vec<[f64; 4]> {
+        let parts: Vec<HashMap<u32, MeanAcc>> = par.map_chunks(n, |lo, hi| {
+            let mut m: HashMap<u32, MeanAcc> = HashMap::new();
+            for i in lo..hi {
+                if crystalline(i) {
+                    let c = cid[i];
+                    m.entry(c)
+                        .or_insert_with(|| MeanAcc::new(q(roots[c as usize] as usize)))
+                        .add(&q(i), 1.0, &groups[&structure_of(i)]);
+                }
+            }
+            m
+        });
+        let mut acc: Vec<MeanAcc> = roots.iter().map(|&r| MeanAcc::new(q(r as usize))).collect();
+        for m in parts {
+            let mut keys: Vec<u32> = m.keys().copied().collect();
+            keys.sort_unstable();
+            for k in keys {
+                let a = &mut acc[k as usize];
+                for (s, v) in a.sum.iter_mut().zip(m[&k].sum) {
+                    *s += v;
+                }
+                a.count += m[&k].count;
+            }
+        }
+        acc.iter().map(MeanAcc::mean).collect()
+    };
+
+    // Bonds below the core angle chain atom to atom with no bound on the
+    // total turn: through the bent lattice between the dislocations of a
+    // relaxed 10–20° boundary, a chain of 1–2° bonds joins the two grains
+    // into one crystallite before step 3 compares any means (the 128M W
+    // polycrystal: 24 grains where OVITO finds 32). So a crystallite with at
+    // least `min_size` atoms more than threshold/2 from its own mean, which no
+    // single grain can hold, is regrown with half the core angle, up to
+    // `SPLIT_ROUNDS` times. Crystallites that span no boundary keep theirs.
+    const SPLIT_ROUNDS: usize = 3;
+    let limit = 0.5 * cfg.threshold;
+    let mut angle = cfg.core_angle;
+    let (mut cid, mut roots) = dense(&grow(angle, None));
+    let mut split = 0usize;
+    for _ in 0..SPLIT_ROUNDS {
+        let _t = crate::prof::StageTimer::start("seg.split");
+        let mean = crystallite_means(&cid, &roots);
+        let far: Vec<AtomicU32> = (0..roots.len()).map(|_| AtomicU32::new(0)).collect();
+        par.for_each(n, |i| {
+            if crystalline(i) {
+                let c = cid[i] as usize;
+                if orient::disorientation(&q(i), &mean[c], &groups[&structure_of(i)]) > limit {
+                    far[c].fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+        let bad: Vec<bool> = far
+            .into_iter()
+            .map(|f| f.into_inner() as usize >= cfg.min_size.max(1))
+            .collect();
+        let n_bad = bad.iter().filter(|&&b| b).count();
+        if n_bad == 0 {
+            break;
+        }
+        split += n_bad;
+        angle *= 0.5;
+        drop(_t);
+        let mut root = grow(angle, Some((&cid, &bad)));
+        for i in 0..n {
+            if crystalline(i) && !bad[cid[i] as usize] {
+                root[i] = roots[cid[i] as usize];
+            }
+        }
+        (cid, roots) = dense(&root);
     }
-    drop(root);
     let nc = roots.len();
 
     // 2. Crystallite means, sizes and inter-crystallite bonds, per chunk.
@@ -577,7 +668,7 @@ pub fn segment(
     for c in 0..nc as u32 {
         *crystallites.entry(cl.find(c) as i64).or_insert(0) += 1;
     }
-    Ok(finish(
+    let mut out = finish(
         &index,
         positions,
         label,
@@ -587,7 +678,9 @@ pub fn segment(
         adopted,
         None,
         par,
-    ))
+    );
+    out.split_crystallites = split;
+    Ok(out)
 }
 
 /// `SegMode::Auto`: OVITO's graph clustering (see `grain_auto`).
@@ -758,6 +851,7 @@ fn finish(
         grains,
         pairs,
         n_crystallites,
+        split_crystallites: 0,
         adopted,
         merge_threshold,
     }
