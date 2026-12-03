@@ -1082,13 +1082,26 @@ scale to 10⁸ atoms, and it stays close to OVITO's semantics.
    still joining the 9.5° pair; 0.5° gave 32 with OVITO's sizes to 0.1 %. The synthetic boundaries of
    the validation tests are sharp, so none had caught it. A smaller θ_core everywhere fragments the
    interiors (thermal noise is ~1°) and leaves step 3 more nodes, and no fixed value is safe for every
-   gradient. So the step is adaptive (`SPLIT_ROUNDS`): a crystallite with at least `min_size` atoms more
-   than `threshold`/2 from its own symmetry-aligned mean, which no grain of `threshold` can hold, is
-   regrown inside itself with θ_core halved, at most three times. Interior crystallites keep 2°; a bridge
-   is cut at the angle its gradient needs. A bent grain or a damaged region whose spread passes the
-   limit is split too, and step 3 joins the pieces again by their means: a bounded cost, not a change of
-   answer. The count is `segment_crystallites_split`. Test: `tests/grain_seg_bridging.rs` (a 12° pair
-   joined by a 30 Å graded band: one grain without the split, two with it).
+   gradient. So the step is adaptive (`SPLIT_ROUNDS`, `SPLIT_ATOMS`): a crystallite with at least 100
+   atoms more than `threshold`/2 from its own symmetry-aligned mean, which no grain of `threshold` can
+   hold, is *probed* inside itself with θ_core/2, then /4, then /8. The probe only finds the pieces of at
+   least 100 atoms it falls into; with two or more, they grow back over the whole crystallite at the full
+   θ_core, breadth first and competing (a piece never joins another; the frontier in atom order, so the
+   result is deterministic), and every atom ends in one of them. With fewer, the crystallite stays as it
+   is. Interior crystallites keep 2°; a bridge is cut at the angle its gradient needs; pieces within the
+   threshold of each other join again in step 3. The count is `segment_crystallites_split`.
+
+   A first version kept the probe's own fragmentation (regrew the crystallite at θ_core/2ⁿ and kept
+   whatever came out) and flagged crystallites by `min_size`. On the 128M frame it gave 1916 grains for
+   32: every whole grain has a bent edge past threshold/2, so all were regrown down to 0.25°, which
+   thermal noise breaks into fragments of one or a few atoms; those share fewer than `min_bonds` bonds,
+   cannot merge, and leave the larger patches between them as separate grains. With `min_size = 0` (the
+   Python surface test) a single noisy atom flagged a 32-atom cell into 19 grains. Growing the pieces back
+   removes the fragments, and the fixed 100-atom trigger no longer depends on `min_size`.
+
+   Tests: `tests/grain_seg_bridging.rs` (a 12° pair joined by a 30 Å graded band: one grain without the
+   split, two with it; a grain with 0.4° noise and a 5° bent edge at `min_size = 0`: 237 grains when the
+   fragments are kept, one grain now; a uniform grain is not probed; thread invariance).
 2. **Crystallite graph.** Per crystallite: size, structure, symmetry-aligned **mean orientation**. Per
    pair: the bond count.
 3. **Merge** in order of the disorientation between the clusters' *current mean* orientations (not the

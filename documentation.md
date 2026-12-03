@@ -695,13 +695,18 @@ acceptable misorientations cannot bridge two real grains:
    total turn: in the bent lattice between the dislocations of a relaxed
    10–20° boundary a chain of 1–2° bonds crosses it, and the two grains become
    one crystallite before step 3 compares any means. So a crystallite with at
-   least `--min-size` atoms more than half `--threshold` from its own mean
-   orientation, which no single grain holds, is regrown with half the core
-   angle, at most three times (2° → 1° → 0.5° → 0.25°); crystallites that span
-   no boundary keep the full angle. `segment_crystallites_split` counts the
-   crystallites regrown. On the 128M-atom W polycrystal (32 grains) a fixed 2°
-   gave 24 grains, five of them two to five real grains 9–27° apart; 0.5°
-   everywhere gave OVITO's 32, with matching sizes.
+   least 100 atoms more than half `--threshold` from its own mean orientation,
+   which no single grain holds, is probed with a smaller core angle (half, then
+   a quarter, then an eighth): if it falls into two or more pieces of at least
+   100 atoms, those pieces grow back over the rest of the crystallite at the
+   full core angle, competing, so every atom ends in one of them and a bridge
+   is cut without shattering a thermally noisy lattice into fragments. With
+   fewer pieces the crystallite is left as it is, so a bent grain stays whole.
+   Crystallites that span no boundary keep the full angle.
+   `segment_crystallites_split` counts the crystallites cut. On the 128M-atom
+   W polycrystal (32 grains) a fixed 2° gave 24 grains, five of them two to
+   five real grains 9–27° apart; 0.5° everywhere gave OVITO's 32, with
+   matching sizes.
 2. **Crystallite graph.** Bonds between different crystallites are counted per
    pair, and every crystallite gets a symmetry-aligned mean orientation.
 3. **Merge.** Pairs are merged in order of the disorientation between their
@@ -751,7 +756,8 @@ Tests: `crates/rmda-core/tests/grain_seg_validation.rs` (single crystals near th
 fundamental-zone boundary, bicrystals, a Voronoi polycrystal, a stacking fault, a
 Σ3 twin, thread invariance), `crates/rmda-core/tests/grain_seg_bridging.rs` (two
 grains 12° apart joined by a 30 Å band the orientation turns across, which a
-fixed 2° core angle merges), `crates/rmda-cli/tests/poly3.rs` (a three-lattice
+fixed 2° core angle merges; a thermally noisy grain with a bent edge, which
+stays one grain), `crates/rmda-cli/tests/poly3.rs` (a three-lattice
 FCC/BCC/HCP polycrystal over three frames).
 
 ### 2.9 Per-grain Wigner–Seitz census — `analysis/defects/`
@@ -1182,7 +1188,7 @@ by orphan adoption, so on a real polycrystal it is mostly the boundary layer.
 | Flag | Meaning |
 |---|---|
 | `--threshold <deg>` | crystallites whose *mean* orientations differ by less than this merge; default 5 |
-| `--core-angle <deg>` | bonds below this disorientation form crystallites; default 2 (halved, up to three times, inside a crystallite that spans more than half `--threshold`) |
+| `--core-angle <deg>` | bonds below this disorientation form crystallites; default 2 (a crystallite that spans more than half `--threshold` is probed with smaller angles and cut at the pieces they find) |
 | `--min-bonds <n>` | crystallites merge only when they share at least this many bonds; default 4 |
 | `--min-size <n>` | grains below this many atoms dissolve into their neighbours; default 100 |
 | `--stacking-faults merge\|separate` | HCP fault and twin planes join the FCC grain around them (`merge`, default, as OVITO), or FCC and HCP never share a grain (`separate`) |

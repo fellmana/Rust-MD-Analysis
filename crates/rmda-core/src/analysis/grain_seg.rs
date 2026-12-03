@@ -4,9 +4,10 @@
 //!    nearest neighbours of the same structure (12 for FCC/HCP, 14 for BCC, 6 for SC)
 //!    when their disorientation is below `core_angle`. A concurrent
 //!    union-find over those bonds gives orientation-coherent patches. Those
-//!    chains are unbounded, so a crystallite with `min_size` atoms more than
+//!    chains are unbounded, so a crystallite with 100 atoms more than
 //!    `threshold`/2 from its mean (one that bridged a boundary through a bent
-//!    lattice) is regrown with half the core angle, up to three times.
+//!    lattice) is probed at a smaller core angle; if it falls into two or more
+//!    pieces of 100 atoms, the pieces are grown back over it, competing.
 //! 2. **Crystallite graph.** Bonds between different crystallites are
 //!    aggregated per pair, and each crystallite gets a symmetry-aligned mean
 //!    orientation.
@@ -129,8 +130,8 @@ pub struct Segmentation {
     pub grains: Vec<GrainInfo>,
     pub pairs: Vec<GrainPair>,
     pub n_crystallites: usize,
-    /// Crystallites regrown with a smaller core angle because they spanned
-    /// more than half the merge threshold (counted once per round).
+    /// Crystallites cut into pieces because they spanned more than half the
+    /// merge threshold (counted once per round).
     pub split_crystallites: usize,
     /// Atoms that took a grain in the adoption pass.
     pub adopted: usize,
@@ -427,19 +428,30 @@ pub fn segment(
     // total turn: through the bent lattice between the dislocations of a
     // relaxed 10–20° boundary, a chain of 1–2° bonds joins the two grains
     // into one crystallite before step 3 compares any means (the 128M W
-    // polycrystal: 24 grains where OVITO finds 32). So a crystallite with at
-    // least `min_size` atoms more than threshold/2 from its own mean, which no
-    // single grain can hold, is regrown with half the core angle, up to
-    // `SPLIT_ROUNDS` times. Crystallites that span no boundary keep theirs.
+    // polycrystal: 24 grains where OVITO finds 32).
+    //
+    // So a crystallite with at least `SPLIT_ATOMS` atoms more than
+    // threshold/2 from its own mean, which no single grain holds, is probed:
+    // regrown with a smaller core angle (core/2, /4, /8 in successive rounds)
+    // only to find the pieces of at least `SPLIT_ATOMS` atoms it falls into.
+    // With two or more, those pieces are grown back over the rest of the
+    // crystallite at the full core angle, competing (breadth first, a piece
+    // never joins another), so every atom ends in one of them: the bridge is
+    // cut without leaving the small fragments a fine angle makes of a
+    // thermally noisy lattice, which share too few bonds to merge again. With
+    // fewer, the crystallite is left as it is. Pieces within the threshold
+    // of each other join again in step 3.
     const SPLIT_ROUNDS: usize = 3;
+    const SPLIT_ATOMS: usize = 100;
     let limit = 0.5 * cfg.threshold;
-    let mut angle = cfg.core_angle;
-    let (mut cid, mut roots) = dense(&grow(angle, None));
+    let (mut cid, mut roots) = dense(&grow(cfg.core_angle, None));
     let mut split = 0usize;
+    let mut probe = cfg.core_angle;
     for _ in 0..SPLIT_ROUNDS {
         let _t = crate::prof::StageTimer::start("seg.split");
+        let nc = roots.len();
         let mean = crystallite_means(&cid, &roots);
-        let far: Vec<AtomicU32> = (0..roots.len()).map(|_| AtomicU32::new(0)).collect();
+        let far: Vec<AtomicU32> = (0..nc).map(|_| AtomicU32::new(0)).collect();
         par.for_each(n, |i| {
             if crystalline(i) {
                 let c = cid[i] as usize;
@@ -448,21 +460,81 @@ pub fn segment(
                 }
             }
         });
-        let bad: Vec<bool> = far
+        let flagged: Vec<bool> = far
             .into_iter()
-            .map(|f| f.into_inner() as usize >= cfg.min_size.max(1))
+            .map(|f| f.into_inner() as usize >= SPLIT_ATOMS)
             .collect();
-        let n_bad = bad.iter().filter(|&&b| b).count();
-        if n_bad == 0 {
+        if !flagged.iter().any(|&b| b) {
             break;
         }
-        split += n_bad;
-        angle *= 0.5;
+        probe *= 0.5;
         drop(_t);
-        let mut root = grow(angle, Some((&cid, &bad)));
+        // Pieces of the flagged crystallites at the probe angle.
+        let piece = grow(probe, Some((&cid, &flagged)));
+        let _t = crate::prof::StageTimer::start("seg.split");
+        let mut size: HashMap<u32, usize> = HashMap::new();
         for i in 0..n {
-            if crystalline(i) && !bad[cid[i] as usize] {
-                root[i] = roots[cid[i] as usize];
+            if crystalline(i) && flagged[cid[i] as usize] {
+                *size.entry(piece[i]).or_insert(0) += 1;
+            }
+        }
+        let mut seeds_of = vec![0usize; nc];
+        for (&r, &k) in &size {
+            if k >= SPLIT_ATOMS {
+                seeds_of[cid[r as usize] as usize] += 1;
+            }
+        }
+        let accepted: Vec<bool> = seeds_of.iter().map(|&k| k >= 2).collect();
+        let n_acc = accepted.iter().filter(|&&a| a).count();
+        if n_acc == 0 {
+            continue; // nothing to cut at this angle; try a finer one
+        }
+        split += n_acc;
+        // Grow the seed pieces back over their crystallite, breadth first,
+        // the frontier in atom order, so the result is deterministic.
+        let mut root: Vec<u32> = (0..n as u32).collect();
+        let mut owner = vec![u32::MAX; n];
+        let mut frontier: Vec<u32> = Vec::new();
+        for i in 0..n {
+            if crystalline(i) {
+                let c = cid[i] as usize;
+                if !accepted[c] {
+                    root[i] = roots[c];
+                } else if size[&piece[i]] >= SPLIT_ATOMS {
+                    owner[i] = piece[i];
+                    frontier.push(i as u32);
+                }
+            }
+        }
+        let mut ks = KnnScratch::default();
+        let mut nb = Vec::new();
+        while !frontier.is_empty() {
+            let mut next = Vec::new();
+            for &i in &frontier {
+                let i = i as usize;
+                let st = structure_of(i);
+                let g = &groups[&st];
+                let qi = q(i);
+                index.knn(i, positions[i], shell(st), &mut ks, &mut nb);
+                for &(j, _, _) in nb.iter() {
+                    let j = j as usize;
+                    if owner[j] == u32::MAX
+                        && crystalline(j)
+                        && cid[j] == cid[i]
+                        && structure_of(j) == st
+                        && orient::disorientation(&qi, &q(j), g) < cfg.core_angle
+                    {
+                        owner[j] = owner[i];
+                        next.push(j as u32);
+                    }
+                }
+            }
+            next.sort_unstable();
+            frontier = next;
+        }
+        for i in 0..n {
+            if crystalline(i) && accepted[cid[i] as usize] && owner[i] != u32::MAX {
+                root[i] = owner[i];
             }
         }
         (cid, roots) = dense(&root);

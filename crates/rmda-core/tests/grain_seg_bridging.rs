@@ -132,3 +132,52 @@ fn splitting_does_not_depend_on_thread_count() {
     assert_eq!(a.grain, b.grain);
     assert_eq!(a.split_crystallites, b.split_crystallites);
 }
+
+/// Small random rotation, angle drawn from a normal of `sigma` degrees.
+fn noise(r: &mut u64, sigma: f64) -> [f64; 4] {
+    let mut u = || {
+        *r ^= *r << 13;
+        *r ^= *r >> 7;
+        *r ^= *r << 17;
+        (*r >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let g =
+        |u1: f64, u2: f64| (-2.0 * u1.max(1e-300).ln()).sqrt() * (std::f64::consts::TAU * u2).cos();
+    let axis = [g(u(), u()), g(u(), u()), g(u(), u())];
+    axis_angle(axis, sigma * g(u(), u()))
+}
+
+#[test]
+fn a_thermal_grain_with_a_bent_edge_stays_one_grain() {
+    // One grain with thermal orientation noise whose lattice bends by up to
+    // 5° over its last 13 Å: hundreds of atoms more than threshold/2 from the
+    // mean, all in one crystallite at the 2° core angle, so it is probed.
+    // Regrown at a core angle near the noise, a grain falls apart into
+    // fragments that share too few bonds to merge again (1916 grains for 32
+    // on the 128M W polycrystal). min_size 0 keeps every fragment, as the
+    // Python surface test does: with the fragments kept as crystallites this
+    // block gave 237 grains. A bend is no boundary; the grain stays whole.
+    let (cell, pos, mut ptm, _) = graded_bicrystal();
+    let base = ptm[0].q();
+    let mut r = 0x9e37_79b9_7f4a_7c15u64;
+    for (p, x) in ptm.iter_mut().zip(&pos) {
+        let bend = 5.0 * (1.0 - (x[0] - 5.0) / (4.0 * A)).clamp(0.0, 1.0);
+        let q = qmul(
+            noise(&mut r, 0.4),
+            qmul(axis_angle([0.0, 0.0, 1.0], bend), base),
+        );
+        p.orientation = q.map(|v| v as f32);
+    }
+    let cfg = SegConfig {
+        min_size: 0,
+        ..Default::default()
+    };
+    let s = segment(&cell, &pos, &ptm, &cfg, &Par::new(4)).unwrap();
+    let sizes: Vec<usize> = s.grains.iter().map(|g| g.size).collect();
+    assert_eq!(
+        s.grains.len(),
+        1,
+        "split {}: {sizes:?}",
+        s.split_crystallites
+    );
+}
