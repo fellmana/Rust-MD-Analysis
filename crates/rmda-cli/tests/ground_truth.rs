@@ -621,6 +621,61 @@ fn a_polycrystal_is_counted_by_feature_inside_its_grains() {
     assert!(sv == 0 && si <= 3, "local: spurious V {sv}, I {si}");
 }
 
+/// A smaller polycrystal (160 Å box) where a void's region meets one already
+/// counted, so the partial merge counts the void as a partial region. Its
+/// census kept out of every site inside the other region's sphere, the void
+/// read as open there and 93 of its 672 vacancies were lost; it keeps out of
+/// the sites the other region counted only. Every configuration is exact on
+/// the features inside grains.
+#[test]
+#[ignore = "expensive ground truth: run with --release --include-ignored"]
+fn a_partial_region_counts_a_void_another_region_meets() {
+    if !has_python("numpy, scipy") {
+        return;
+    }
+    let v = score_with(
+        "gen_poly_ground_truth.py",
+        "poly_void",
+        &[
+            "--layout",
+            "fcc",
+            "--box",
+            "160",
+            "--seed",
+            "4",
+            "--",
+            "--loops",
+            "6",
+            "--loop-radius",
+            "3",
+            "6",
+            "--voids",
+            "2",
+            "--vacancies",
+            "20",
+            "--divacancies",
+            "6",
+            "--dumbbells",
+            "10",
+            "--close",
+            "12",
+            "--gap",
+            "3",
+            "--bend",
+            "2",
+        ],
+        &[
+            ("auto", "--segment --local-merge partial"),
+            ("local", "--segment --reference local"),
+            (
+                "partial",
+                "--segment --reference local --local-merge partial",
+            ),
+        ],
+    );
+    check(&v, &["auto", "local", "partial"], &[]);
+}
+
 /// FCC: auto and global exact; local and partial 5 vacancies over in one
 /// vacancy loop.
 const LIMITS_FCC: [(&str, &str, i64, i64); 2] = [

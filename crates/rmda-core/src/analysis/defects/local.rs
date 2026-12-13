@@ -769,6 +769,19 @@ pub(super) fn census(inp: &LocalInput, par: &Par) -> Result<(Census, LocalStats)
             .map(|(c, r)| (cell.wrap(c), r + SHELL_IN * nn))
             .collect()
     };
+    // The sites left open by the accepted regions near `sp` (whose spheres
+    // a partial region at `sp` can reach).
+    let open_near = |slots: &[Option<(Sphere, RegionOut, Vec<u32>)>], sp: &Sphere| {
+        let mut v = SiteSet::new(cell, nn).expect("cell inverted above");
+        for (s, r, _) in slots.iter().flatten() {
+            if close(s, sp, 2.0 * SHELL_OUT * nn) {
+                for &p in &r.open {
+                    v.add(p);
+                }
+            }
+        }
+        v
+    };
     let mut extended = 0usize;
 
     let spheres: Vec<Sphere> = groups.iter().map(|g| sphere_one(g)).collect();
@@ -1209,9 +1222,11 @@ pub(super) fn census(inp: &LocalInput, par: &Par) -> Result<(Census, LocalStats)
                         .flatten()
                         .flat_map(|(s, _, _)| excl_balls(s))
                         .collect();
+                    let vacs = open_near(&slots, &sp0);
                     let excl = Exclusion {
                         owned: &owner,
                         spheres: &spheres,
+                        left_open: &vacs,
                     };
                     let q0 = members0[0] as usize;
                     let t = chunk_t[chunk_slot[&defect_chunk[q0]]];
@@ -1311,9 +1326,11 @@ pub(super) fn census(inp: &LocalInput, par: &Par) -> Result<(Census, LocalStats)
                     .flatten()
                     .flat_map(|(s, _, _)| excl_balls(s))
                     .collect();
+                let vacs = open_near(&slots, &sp);
                 let excl = Exclusion {
                     owned: &owner,
                     spheres: &spheres,
+                    left_open: &vacs,
                 };
                 match region(&ctx, &sp, t, Some(&excl)) {
                     Ok(pr) => pr,
@@ -2332,6 +2349,9 @@ struct RegionOut {
     /// rule nor a cavity, because they reach its edge (a void it cuts, or
     /// vacuum) or another grain.
     open_sites: usize,
+    /// Those open sites' positions (absolute, wrapped): a partial region
+    /// round it may count them (a void it cuts).
+    open: Vec<Coord3>,
     /// A merged region's shell (between SHELL_IN and SHELL_OUT bonds of its
     /// spheres): its lattice sites and the grain atoms in it, for
     /// `shell_full` (0 for one cluster's sphere, whose shell is a spherical
@@ -2813,10 +2833,13 @@ fn accept_partial(
     let mut result: Vec<Option<(Sphere, RegionOut, Vec<u32>)>> = (0..n).map(|_| None).collect();
     let mut owner: HashMap<u32, usize> = HashMap::default();
     let mut spheres: Vec<(Coord3, f64)> = Vec::new();
+    let Some(mut vacs) = SiteSet::new(cell, nn) else {
+        return (Vec::new(), cands.iter().flatten().map(|c| c.2.len()).sum());
+    };
     let mut extended = 0usize;
     for items in by_level {
         let outcomes: Vec<Outcome> = {
-            let (owner, spheres, cands) = (&owner, &spheres, &cands);
+            let (owner, spheres, cands, vacs) = (&owner, &spheres, &cands, &vacs);
             pmap(ctx.par, &items, 1, |&i| {
                 let (sp, r, members) = cands[i].as_ref().unwrap();
                 let Some(r) = r else {
@@ -2828,6 +2851,7 @@ fn accept_partial(
                 let excl = Exclusion {
                     owned: owner,
                     spheres,
+                    left_open: vacs,
                 };
                 match region(ctx, sp, t_of(members), Some(&excl)) {
                     Ok(pr) => Outcome::Partial(Box::new(pr)),
@@ -2849,6 +2873,9 @@ fn accept_partial(
             for &j in &r.atoms {
                 owner.insert(j, i);
             }
+            for &p in &r.open {
+                vacs.add(p);
+            }
             if sp.balls.is_empty() {
                 spheres.push((sp.c, sp.r + SHELL_IN * nn));
             } else {
@@ -2863,10 +2890,67 @@ fn accept_partial(
 }
 
 /// What a partial region leaves to the regions already accepted: their
-/// atoms, and the sites within their counted spheres (centre, radius).
+/// atoms, and the sites within their counted spheres (centre, radius),
+/// except the sites they left open (`left_open`).
 struct Exclusion<'a> {
     owned: &'a HashMap<u32, usize>,
     spheres: &'a [(Coord3, f64)],
+    left_open: &'a SiteSet<'a>,
+}
+
+/// Positions (accepted regions' open sites), binned for lookup.
+struct SiteSet<'a> {
+    cell: &'a UnitCell,
+    inv_t: Mat3,
+    nb: [i64; 3],
+    bins: HashMap<[i64; 3], Vec<Coord3>>,
+}
+
+impl<'a> SiteSet<'a> {
+    /// An empty set binned at `bin` (Å); `None` for a singular cell.
+    fn new(cell: &'a UnitCell, bin: f64) -> Option<Self> {
+        Some(SiteSet {
+            cell,
+            inv_t: cell.inverse_transposed().ok()?,
+            nb: frac_bins(cell, bin),
+            bins: HashMap::default(),
+        })
+    }
+
+    fn add(&mut self, p: Coord3) {
+        let k = frac_key(self.cell, &self.inv_t, self.nb, p);
+        self.bins.entry(k).or_default().push(self.cell.wrap(p));
+    }
+
+    /// Whether a position of the set lies within `tol` of `p`.
+    fn near(&self, p: Coord3, tol: f64) -> bool {
+        if self.bins.is_empty() {
+            return false;
+        }
+        let k0 = frac_key(self.cell, &self.inv_t, self.nb, p);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let mut k = [k0[0] + dx, k0[1] + dy, k0[2] + dz];
+                    for ((ka, &pbc), &nb) in k.iter_mut().zip(&self.cell.pbc).zip(&self.nb) {
+                        if pbc {
+                            *ka = ka.rem_euclid(nb);
+                        }
+                    }
+                    for q in self.bins.get(&k).map_or(&[][..], |v| &v[..]) {
+                        let (d, _) = self.cell.min_image_with_shift_pre(
+                            [p[0] - q[0], p[1] - q[1], p[2] - q[2]],
+                            &self.inv_t,
+                        );
+                        if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < tol * tol {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
 }
 
 /// A region's Wigner–Seitz census, `Err` when its shell is too sparse or too
@@ -3227,7 +3311,14 @@ fn region(
     let sites: Vec<(usize, Coord3)> = per_x.into_iter().flat_map(|x| x.0).collect();
     let abs = |p: Coord3| [sp.c[0] + p[0], sp.c[1] + p[1], sp.c[2] + p[2]];
     // A partial region's sites inside an excluded sphere are another
-    // region's: walls, like the sites excluded atoms hold.
+    // region's: walls, like the sites excluded atoms hold. Not the sites
+    // that region left open (empty, reaching its edge: a void its sphere
+    // cuts), which only this region can count: walled too, such a void read
+    // as open from both sides and was lost (a 98-site void counted 5 on the
+    // 4-grain polycrystal ground truth). Freeing every site the other region
+    // did not count as a vacancy instead counts again the sites of a crystal
+    // its lattice holds shifted (a cascade frame's V - I went from -34 to
+    // +1019).
     let mut sites = sites;
     if let Some(x) = excl {
         let inv_t = inp.cell.inverse_transposed().map_err(|_| "singular cell")?;
@@ -3251,7 +3342,7 @@ fn region(
                     .min_image_with_shift_pre([a[0] - c[0], a[1] - c[1], a[2] - c[2]], &inv_t);
                 d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < r * r
             });
-            if inside {
+            if inside && !x.left_open.near(a, SAME_SITE * nn) {
                 wall[s] = true;
             }
         }
@@ -3394,7 +3485,12 @@ fn region(
             }
         }
     }
-    let open_sites = sites.iter().filter(|&&(s, _)| state[s] == 1).count();
+    let open: Vec<Coord3> = sites
+        .iter()
+        .filter(|&&(s, _)| state[s] == 1)
+        .map(|&(_, p)| inp.cell.wrap(abs(p)))
+        .collect();
+    let open_sites = open.len();
     let mut out = RegionOut {
         atoms: Vec::new(),
         interior: ClassCount::default(),
@@ -3404,6 +3500,7 @@ fn region(
         displacement: Vec::new(),
         singles: Vec::new(),
         open_sites,
+        open,
         band_sites,
         band_atoms,
     };

@@ -1566,7 +1566,15 @@ The local census counts it without a lattice for the grain:
      atoms no region counted. Sites held by another region's atom are crystal
      for its domain rule and cavity walk; sites merely inside another sphere
      are not (past a free surface they are vacuum, and counting them as
-     crystal let the fill creep outward: +1459 vacancies on the cut's faces);
+     crystal let the fill creep outward: +1459 vacancies on the cut's faces).
+     The exception are the sites the other region left **open** (empty sites
+     reaching its edge: a void its sphere cuts), which only the partial
+     region can count. Walled off too, such a void read as open from both
+     sides and was lost (93 of 672 vacancies of a void on the 160 Å
+     polycrystal ground truth under `--local-merge partial`). Freeing every
+     site the other region did not count as a vacancy is wrong: where its
+     lattice holds the crystal shifted (across a loop), those sites are
+     counted again (a Ti cascade frame's local V − I went from −34 to +1019);
    - anything else (a cluster too large or too incoherent on its own) is
      counted atom by atom and reported as extended defects.
 
