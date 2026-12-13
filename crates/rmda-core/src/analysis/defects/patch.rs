@@ -469,3 +469,328 @@ fn neighbours(v: usize, dims: [usize; 3]) -> impl Iterator<Item = usize> {
     }
     out.into_iter()
 }
+
+/// The smooth deformation of a grain against its one lattice, fitted to its
+/// local lattices (design §16.3e).
+#[derive(Debug, Clone)]
+pub struct Deformation {
+    /// Centre the field is expanded about (the grain's centroid of fit atoms).
+    pub centre: Coord3,
+    /// `F₀ − I`: uniform strain and rotation against the snapped lattice.
+    pub e0: [[f64; 3]; 3],
+    /// `G[a][b][k] = ∂F_ab/∂r_k`, symmetrised in `b, k` (the compatible part:
+    /// the rest is dislocation density, which no displacement field holds).
+    pub g: [[[f64; 3]; 3]; 3],
+    /// Largest displacement of the field `(F₀ − I) r + ½ G r r` over the
+    /// voxels, in first-neighbour distances: how far one lattice is from
+    /// describing the grain.
+    pub drift: f64,
+    /// Largest displacement, in first-neighbour distances, of the next order
+    /// (a quadratic `F` fitted beside the linear one): how far the bent
+    /// lattice [`super::curved::CurvedLattice`] built on this field is from
+    /// describing the grain.
+    pub residual: f64,
+}
+
+impl Deformation {
+    /// The field's displacement at `x`.
+    #[inline]
+    #[allow(clippy::needless_range_loop)]
+    pub fn u(&self, x: Coord3) -> Coord3 {
+        let r = [
+            x[0] - self.centre[0],
+            x[1] - self.centre[1],
+            x[2] - self.centre[2],
+        ];
+        let mut u = [0.0; 3];
+        for a in 0..3 {
+            for b in 0..3 {
+                u[a] += self.e0[a][b] * r[b];
+                for k in 0..3 {
+                    u[a] += 0.5 * self.g[a][b][k] * r[b] * r[k];
+                }
+            }
+        }
+        u
+    }
+}
+
+/// How far one lattice is from describing a grain (design §16.3e), in
+/// first-neighbour distances: the largest displacement, over the grain, of
+/// the smooth deformation its local lattices imply against `global`
+/// ([`deformation`]'s `drift`).
+pub fn lattice_drift(
+    global: &AffineLattice,
+    cell: &UnitCell,
+    positions: &[Coord3],
+    fit_atoms: &[u32],
+    source: &dyn NeighbourSource,
+    size: f64,
+    par: &Par,
+) -> Option<f64> {
+    deformation(global, cell, positions, fit_atoms, source, size, par).map(|d| d.drift)
+}
+
+/// A voxel's fit: centroid, local deformation `F_v`, fit atoms.
+type VoxelFit = (Coord3, [[f64; 3]; 3], f64);
+
+/// The grain's smooth deformation against `global`.
+///
+/// The grain is cut into voxels of `size`; each with at least
+/// [`MIN_PATCH_ATOMS`] fit atoms fits its own `T_v` on its first-shell
+/// vectors (unsnapped), so `F_v = T_v T⁻¹` is the local deformation against
+/// the grain's lattice. A linear field `F(r) = F₀ + G r` is fitted over the
+/// voxels (weighted by their fit atoms, `r` from the grain's centroid); it
+/// implies the displacement `u(r) = (F₀ − I) r + ½ G r r` (a uniform strain
+/// or rotation against the snapped lattice, and a bend). The drift is the
+/// largest `|u|` over the voxels.
+///
+/// Bond vectors do not see translations, so damage (point defects, loops,
+/// dislocations, a strip of extra plane) moves `F_v` only locally and at
+/// random, and the fit averages it out: the 75 massively overlapping
+/// cascade frames read 0.02-0.22. A bend or a lattice snapped to the wrong
+/// box translation drifts coherently: a 250 Å block bent 1° reads 0.47, 2°
+/// 0.92. `None` when fewer than 4 voxels fit (a small grain, where one
+/// lattice cannot drift far); `residual` is infinite under 11 (no quadratic
+/// fit, so no bent lattice).
+#[allow(clippy::needless_range_loop)]
+pub fn deformation(
+    global: &AffineLattice,
+    cell: &UnitCell,
+    positions: &[Coord3],
+    fit_atoms: &[u32],
+    source: &dyn NeighbourSource,
+    size: f64,
+    par: &Par,
+) -> Option<Deformation> {
+    let m = &global.motif;
+    let ti = global.t.inverse()?;
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for &i in fit_atoms {
+        let p = positions[i as usize];
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+        }
+    }
+    let mut dims = [1usize; 3];
+    for a in 0..3 {
+        dims[a] = (((hi[a] - lo[a]) / size).floor() as usize + 1).max(1);
+    }
+    let voxel = |x: Coord3| {
+        let mut v = [0usize; 3];
+        for a in 0..3 {
+            let f = ((x[a] - lo[a]) / size).floor();
+            v[a] = (f.max(0.0) as usize).min(dims[a] - 1);
+        }
+        (v[0] * dims[1] + v[1]) * dims[2] + v[2]
+    };
+    let nvox = dims[0] * dims[1] * dims[2];
+    let mut fit_of: Vec<Vec<u32>> = vec![Vec::new(); nvox];
+    for &i in fit_atoms {
+        fit_of[voxel(positions[i as usize])].push(i);
+    }
+    let serial = Par::new(1);
+    let one = |v: usize| -> Option<VoxelFit> {
+        if fit_of[v].len() < MIN_PATCH_ATOMS {
+            return None;
+        }
+        let sample = super::place_sample(
+            cell,
+            &fit_of[v],
+            |i| positions[i as usize],
+            MAX_PATCH_FIT_ATOMS,
+        );
+        let mut pv: Vec<Coord3> = Vec::new();
+        for &i in &sample {
+            let _ = source.vectors(i as usize, &mut pv);
+        }
+        let (t, _) = fit::refine(m, global.t, &pv, 3, &serial)?;
+        let mut c = [0.0; 3];
+        for &i in &fit_of[v] {
+            let p = positions[i as usize];
+            for a in 0..3 {
+                c[a] += p[a];
+            }
+        }
+        let n = fit_of[v].len() as f64;
+        Some((c.map(|x| x / n), t.mul(&ti).m, n))
+    };
+    let fits: Vec<Option<VoxelFit>> = if par.is_parallel() {
+        use rayon::prelude::*;
+        par.install(|| (0..nvox).into_par_iter().with_min_len(1).map(one).collect())
+    } else {
+        (0..nvox).map(one).collect()
+    };
+    let w: Vec<VoxelFit> = fits.into_iter().flatten().collect();
+    if w.len() < 4 {
+        return None;
+    }
+    let wsum: f64 = w.iter().map(|x| x.2).sum();
+    let mut c0 = [0.0; 3];
+    for (x, _, n) in &w {
+        for a in 0..3 {
+            c0[a] += x[a] * n / wsum;
+        }
+    }
+    let rel = |x: &Coord3| [x[0] - c0[0], x[1] - c0[1], x[2] - c0[2]];
+    // Bases: linear [1, r], quadratic [1, r, r_k r_l (k <= l)].
+    let lin = |r: Coord3| vec![1.0, r[0], r[1], r[2]];
+    let quad = |r: Coord3| {
+        vec![
+            1.0,
+            r[0],
+            r[1],
+            r[2],
+            r[0] * r[0],
+            r[0] * r[1],
+            r[0] * r[2],
+            r[1] * r[1],
+            r[1] * r[2],
+            r[2] * r[2],
+        ]
+    };
+    let lin_coef = weighted_fit(&w, &rel, &lin)?;
+    // The quadratic fit has ten terms: with fewer voxels the next order is
+    // unknown, and no bent lattice is built on the field.
+    let quad_coef = if w.len() >= 11 {
+        weighted_fit(&w, &rel, &quad)
+    } else {
+        None
+    };
+    let mut e0 = [[0.0f64; 3]; 3];
+    let mut g = [[[0.0f64; 3]; 3]; 3];
+    for a in 0..3 {
+        for b in 0..3 {
+            e0[a][b] = lin_coef[a][b][0] - if a == b { 1.0 } else { 0.0 };
+        }
+    }
+    for a in 0..3 {
+        for b in 0..3 {
+            for k in 0..3 {
+                g[a][b][k] = 0.5 * (lin_coef[a][b][1 + k] + lin_coef[a][k][1 + b]);
+            }
+        }
+    }
+    let bond = global.nn();
+    let (mut drift, mut residual) = (0f64, 0f64);
+    let pairs = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
+    for (x, _, _) in &w {
+        let r = rel(x);
+        // Drift: the linear field's displacement (unsymmetrised G, so that
+        // incompatible bending counts too).
+        let mut u = [0.0; 3];
+        let mut uh = [0.0; 3];
+        for a in 0..3 {
+            for b in 0..3 {
+                u[a] += e0[a][b] * r[b];
+                for k in 0..3 {
+                    u[a] += 0.5 * lin_coef[a][b][1 + k] * r[b] * r[k];
+                }
+                // The quadratic term of F, integrated along r: (1/3) h r r r.
+                if let Some(qc) = &quad_coef {
+                    for (q, &(k, l)) in pairs.iter().enumerate() {
+                        uh[a] += qc[a][b][4 + q] * r[k] * r[l] * r[b] / 3.0;
+                    }
+                }
+            }
+        }
+        drift = drift.max((u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt() / bond);
+        residual = residual.max((uh[0] * uh[0] + uh[1] * uh[1] + uh[2] * uh[2]).sqrt() / bond);
+    }
+    if quad_coef.is_none() {
+        residual = f64::INFINITY;
+    }
+    Some(Deformation {
+        centre: c0,
+        e0,
+        g,
+        drift,
+        residual,
+    })
+}
+
+/// Weighted least squares of every component of `F` (the voxels' local
+/// deformations) on the basis `basis(r)`; `coef[a][b][j]`. A small ridge on
+/// the non-constant terms keeps a grain one voxel thick along an axis
+/// solvable (it has no gradient along it).
+#[allow(clippy::needless_range_loop)]
+fn weighted_fit(
+    w: &[VoxelFit],
+    rel: &dyn Fn(&Coord3) -> Coord3,
+    basis: &dyn Fn(Coord3) -> Vec<f64>,
+) -> Option<Vec<Vec<Vec<f64>>>> {
+    let nb = basis([0.0; 3]).len();
+    let mut ata = vec![vec![0.0f64; nb]; nb];
+    type Row<'r> = (Vec<f64>, &'r [[f64; 3]; 3], f64);
+    let rows: Vec<Row> = w.iter().map(|(x, f, n)| (basis(rel(x)), f, *n)).collect();
+    for (b, _, n) in &rows {
+        for i in 0..nb {
+            for j in 0..nb {
+                ata[i][j] += n * b[i] * b[j];
+            }
+        }
+    }
+    for i in 1..nb {
+        let d = ata[i][i];
+        ata[i][i] += 1e-6 * d.max(1e-300);
+    }
+    let inv = invert(ata)?;
+    let mut coef = vec![vec![vec![0.0f64; nb]; 3]; 3];
+    for a in 0..3 {
+        for c in 0..3 {
+            let mut atb = vec![0.0f64; nb];
+            for (b, f, n) in &rows {
+                for i in 0..nb {
+                    atb[i] += n * b[i] * f[a][c];
+                }
+            }
+            for i in 0..nb {
+                coef[a][c][i] = (0..nb).map(|j| inv[i][j] * atb[j]).sum();
+            }
+        }
+    }
+    Some(coef)
+}
+
+/// The inverse of a small matrix by Gauss–Jordan with partial pivoting;
+/// `None` when singular.
+fn invert(a: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
+    let n = a.len();
+    let mut m: Vec<Vec<f64>> = a
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut r)| {
+            r.extend((0..n).map(|j| if i == j { 1.0 } else { 0.0 }));
+            r
+        })
+        .collect();
+    let scale = (0..n)
+        .map(|i| m[i][i].abs())
+        .fold(0.0, f64::max)
+        .max(1e-300);
+    for col in 0..n {
+        let piv = (col..n).max_by(|&i, &j| m[i][col].abs().total_cmp(&m[j][col].abs()))?;
+        if m[piv][col].abs() < 1e-14 * scale {
+            return None;
+        }
+        m.swap(col, piv);
+        let p = m[col][col];
+        for v in m[col].iter_mut() {
+            *v /= p;
+        }
+        let pivot_row = m[col].clone();
+        for (i, row) in m.iter_mut().enumerate() {
+            if i != col {
+                let f = row[col];
+                if f != 0.0 {
+                    for (v, pv) in row.iter_mut().zip(&pivot_row) {
+                        *v -= f * pv;
+                    }
+                }
+            }
+        }
+    }
+    Some(m.into_iter().map(|r| r[n..].to_vec()).collect())
+}

@@ -258,6 +258,17 @@ const WALK_BOND: f64 = 0.35;
 /// and the walk labels at least `WALK_COVER` of its lattice atoms.
 const WALK_CONFLICT: f64 = 0.01;
 const WALK_COVER: f64 = 0.95;
+/// Defect atoms closer than this, in bonds, are one feature for
+/// [`WHOLE_FIRST`]: every defect atom, whatever its coordination, so the
+/// rim of a large loop, which falls apart into arcs at [`COORD_MIN`], is one
+/// feature again.
+const FEATURE_LINK: f64 = 2.0;
+/// Whether a feature of several clusters is tried as one region before its
+/// clusters are (see the regions).
+const WHOLE_FIRST: bool = true;
+/// A feature's sphere grows up to this many bonds (and half its radius) to
+/// find a coherent shell.
+const FEATURE_GROW: usize = 6;
 /// Merge rounds a region may take to absorb the regions it reaches.
 const MERGE_ROUNDS: usize = 6;
 /// A merged region (a union of its clusters' spheres) spans at most this
@@ -1325,7 +1336,7 @@ pub(super) fn census(inp: &LocalInput, par: &Par) -> Result<(Census, LocalStats)
     };
     // The chunk `T` a cluster's census starts from (its first atom's chunk).
     let chunk_of_members = |m: &[u32]| chunk_t[chunk_slot[&defect_chunk[m[0] as usize]]];
-    let cands: Vec<Cand> = done
+    let mut cands: Vec<Cand> = done
         .into_iter()
         .enumerate()
         .map(|(w, r)| {
@@ -1333,6 +1344,45 @@ pub(super) fn census(inp: &LocalInput, par: &Par) -> Result<(Census, LocalStats)
             (spheres[k].clone(), r.ok(), groups[k].clone())
         })
         .collect();
+    if WHOLE_FIRST {
+        let _st = crate::prof::StageTimer::start("defects.grain.local.features");
+        cands = whole_features(
+            cands,
+            &todo,
+            &groups,
+            &|q| {
+                let i = inp.atoms[defect[q as usize] as usize] as usize;
+                (!inp.boundary[i]).then(|| inp.positions[i])
+            },
+            &dslot,
+            defect.len(),
+            &|p, r, out| inp.index.within_point(p, r, out),
+            FEATURE_LINK * nn,
+            &|m| {
+                let sp0 = sphere_one(m);
+                let t = chunk_t[chunk_slot[&defect_chunk[m[0] as usize]]];
+                // A large loop strains its shell past one lattice close in:
+                // the sphere grows a bond at a time, up to half its radius
+                // or FEATURE_GROW bonds, until its shell is coherent.
+                let grow = ((0.5 * sp0.r / nn).ceil() as usize).min(FEATURE_GROW);
+                for k in 0..=grow {
+                    let sp = Sphere::one(sp0.c, sp0.r + k as f64 * nn);
+                    if sp.r > max_r {
+                        return None;
+                    }
+                    match region(&ctx, &sp, t, None) {
+                        Ok(r) if whole(&sp, &r) => return Some((sp, r)),
+                        // Not whole: it reaches into vacuum or another grain,
+                        // or cuts a void; growing only reaches further.
+                        Ok(_) => return None,
+                        Err(_) => continue,
+                    }
+                }
+                None
+            },
+            par,
+        );
+    }
     let (slots, ext) = match inp.merge {
         super::LocalMerge::Union => accept(cands),
         super::LocalMerge::Partial => accept_partial(
@@ -2452,6 +2502,149 @@ fn site_pos(f: &Frame, basis: &[Coord3], (n, k): Key) -> Coord3 {
 /// failed), its defect atoms.
 type Cand = (Sphere, Option<RegionOut>, Vec<u32>);
 
+/// A feature's region, when it is one.
+type TryRegion<'a> = dyn Fn(&[u32]) -> Option<(Sphere, RegionOut)> + Sync + 'a;
+
+/// Features of several clusters counted whole first (design §16.3d).
+///
+/// A cluster's region counts what lies inside its sphere, against the
+/// lattice of the shell around it. A large loop's rim is the only part of it
+/// off the lattice, and its atoms are not all bulk-like (a collapsed disc's
+/// rim has 7-13 neighbours): linked at [`COORD_MIN`] it falls apart into
+/// arcs. An arc's sphere holds part of the rim and none of the disc, and its
+/// shell crosses the loop's plane: it is incoherent (no region), or it
+/// counts the arc without the plane the loop stores (an isolated 873-vacancy
+/// loop of radius 40 Å counted 164 V and 61 spurious I).
+///
+/// So every defect atom off the grain boundary, whatever its coordination,
+/// is linked at `link` into features; a feature that joins at least two
+/// pieces (clusters, or a cluster and atoms of none) and holds some cluster
+/// is tried as one region over its sphere, with `try_region`, which keeps it
+/// only when it is whole (its shell full and coherent, no void cut). Its
+/// clusters' candidates are replaced by it, at the first one's place in the
+/// order; a feature that is no region (too large: a dislocation network, a
+/// free surface, loops crowded into one; or its shell not coherent) leaves
+/// its clusters as they were.
+#[allow(clippy::too_many_arguments)]
+fn whole_features(
+    cands: Vec<Cand>,
+    todo: &[usize],
+    groups: &[Vec<u32>],
+    pos_of: &(dyn Fn(u32) -> Option<Coord3> + Sync),
+    dslot: &HashMap<u32, u32>,
+    n_defect: usize,
+    within: &(dyn Fn(Coord3, f64, &mut Vec<Nbr>) + Sync),
+    link: f64,
+    try_region: &TryRegion<'_>,
+    par: &Par,
+) -> Vec<Cand> {
+    // Union-find over every defect atom at `link`.
+    let pairs: Vec<Vec<(u32, u32)>> = pchunks(par, n_defect, 1024, |lo, hi| {
+        let mut nb = Vec::new();
+        let mut v = Vec::new();
+        for q in lo..hi {
+            let Some(p) = pos_of(q as u32) else {
+                continue;
+            };
+            within(p, link, &mut nb);
+            for e in nb.iter() {
+                if let Some(&r) = dslot.get(&e.0) {
+                    if (r as usize) > q && pos_of(r).is_some() {
+                        v.push((q as u32, r));
+                    }
+                }
+            }
+        }
+        v
+    });
+    let mut root: Vec<u32> = (0..n_defect as u32).collect();
+    for (a, b) in pairs.into_iter().flatten() {
+        let (x, y) = (
+            super::clusters::find(&mut root, a),
+            super::clusters::find(&mut root, b),
+        );
+        if x != y {
+            root[x.max(y) as usize] = x.min(y);
+        }
+    }
+    // Candidate index of each defect atom's cluster.
+    let mut cand_of: Vec<Option<usize>> = vec![None; n_defect];
+    for (w, &k) in todo.iter().enumerate() {
+        for &q in &groups[k] {
+            cand_of[q as usize] = Some(w);
+        }
+    }
+    // Features: their atoms, and the candidates they hold.
+    let mut feat: HashMap<u32, (Vec<u32>, Vec<usize>, usize)> = HashMap::default();
+    for q in 0..n_defect as u32 {
+        if pos_of(q).is_none() {
+            continue;
+        }
+        let r = super::clusters::find(&mut root, q);
+        let e = feat.entry(r).or_default();
+        e.0.push(q);
+        match cand_of[q as usize] {
+            Some(w) => e.1.push(w),
+            None => e.2 += 1,
+        }
+    }
+    // Clusters too large for a region (not candidates) are in `groups` but
+    // not `todo`: a feature holding one is too large too.
+    let mut too_large = vec![false; n_defect];
+    let in_todo: std::collections::HashSet<usize> = todo.iter().copied().collect();
+    for (k, g) in groups.iter().enumerate() {
+        if !in_todo.contains(&k) {
+            for &q in g {
+                too_large[q as usize] = true;
+            }
+        }
+    }
+    let mut tries: Vec<(Vec<u32>, Vec<usize>)> = feat
+        .into_values()
+        .filter_map(|(mut atoms, mut ws, loose)| {
+            ws.sort_unstable();
+            ws.dedup();
+            if ws.is_empty() || ws.len() + usize::from(loose > 0) < 2 {
+                return None;
+            }
+            if atoms.iter().any(|&q| too_large[q as usize]) {
+                return None;
+            }
+            atoms.sort_unstable();
+            Some((atoms, ws))
+        })
+        .collect();
+    tries.sort_unstable_by_key(|t| t.1[0]);
+    if tries.is_empty() {
+        return cands;
+    }
+    let mut got: Vec<Option<(Sphere, RegionOut)>> = (0..tries.len()).map(|_| None).collect();
+    pfill(par, &mut got, 1, |w, o| {
+        *o = try_region(&tries[w].0);
+    });
+    let mut replaced: Vec<Option<usize>> = vec![None; cands.len()];
+    for (f, (t, g)) in tries.iter().zip(&got).enumerate() {
+        if g.is_some() {
+            for &w in &t.1 {
+                replaced[w] = Some(f);
+            }
+        }
+    }
+    let mut got: Vec<Option<(Sphere, RegionOut)>> = got;
+    let mut out = Vec::with_capacity(cands.len());
+    for (w, c) in cands.into_iter().enumerate() {
+        match replaced[w] {
+            None => out.push(c),
+            Some(f) => {
+                if let Some((sp, r)) = got[f].take() {
+                    out.push((sp, Some(r), tries[f].0.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// What [`accept_partial`] needs to join and grow failed clusters.
 struct PartialJoin<'a> {
     sphere_of: &'a (dyn Fn(&[u32], &[Sphere]) -> Sphere + Sync),
@@ -2788,6 +2981,17 @@ fn region(
         return Err("sparse shell");
     }
     let mut f = fit_frame(t, cx.basis, &frame, cx.inlier2, cx.par).ok_or("no fit")?;
+    // The chunk's `T` starts the fit; a large defect in the chunk strains it
+    // (a 17 Å loop's chunk read a 2 % dilation and shear), and from there the
+    // fit settles on a lattice 70 % of a coherent shell agrees with. Short
+    // of coherent, the fit is tried again from the grain's `T`.
+    if (f.n_in as f64) < SHELL_COHERENT * frame.len() as f64 {
+        if let Some(g) = fit_frame(inp.t, cx.basis, &frame, cx.inlier2, cx.par) {
+            if g.n_in > f.n_in {
+                f = g;
+            }
+        }
+    }
     // Under SHELL_COHERENT the shell is strained past one affine lattice (by
     // defects nearby): its atoms are labelled by walking its bonds, and a
     // smooth (quadratic) lattice is fitted to the labels; the region is then

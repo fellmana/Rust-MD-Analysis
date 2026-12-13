@@ -1238,13 +1238,16 @@ fn print_summary(out: &FrameOutput) {
             Status::FitFailed(e) => format!(" ({e})"),
             _ => String::new(),
         };
-        let how = match &g.local {
+        let mut how = match &g.local {
             Some(s) => format!("regions={} extended={}", s.regions, s.extended),
             None => format!(
                 "patches={}/{} phase={:.3} faces={:.3}",
                 g.n_patches_fitted, g.n_patches, g.phase_agreement, g.face_agreement
             ),
         };
+        if g.lattice_drift.is_finite() {
+            how.push_str(&format!(" drift={:.3}", g.lattice_drift));
+        }
         eprintln!(
             "grain {} (stable {}): {}{} ref={} {how} atoms={} structure={} \
              bond={:.4} pairs={:.3} rms_disp={:.3} offlattice={:.4} snapped={:?} V={} I={} gb_V={} \
@@ -1296,7 +1299,7 @@ fn grain_header(antisites: bool) -> String {
      interstitials,gb_sites,gb_atoms,gb_vacancies,gb_interstitials,clusters,largest_cluster,\
      t_xx,t_xy,t_xz,t_yx,t_yy,t_yz,t_zx,t_zy,t_zz,net_vacancies,gb_net_vacancies,local_chunks,\
      local_defect_atoms,local_unresolved,local_regions,local_region_atoms,local_extended_atoms,\
-     local_fit_rms,face_agreement";
+     local_fit_rms,face_agreement,lattice_drift";
     if antisites {
         format!("{base},antisites,gb_antisites,sublattice_types")
     } else {
@@ -1347,7 +1350,7 @@ fn write_grain_rows(w: &mut dyn Write, prefix: &str, f: &Frame, out: &FrameOutpu
             w,
             "{prefix}{},{},{},{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{},{},{},{},\
              {},{},{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},\
-             {},{},{},{}",
+             {},{},{},{},{}",
             f.meta.timestep,
             g.grain,
             out.stable_id(g.grain),
@@ -1391,6 +1394,11 @@ fn write_grain_rows(w: &mut dyn Write, prefix: &str, f: &Frame, out: &FrameOutpu
             net(&g.boundary),
             local,
             faces,
+            if g.lattice_drift.is_finite() {
+                format!("{:.6}", g.lattice_drift)
+            } else {
+                String::new()
+            },
         )?;
         // Antisites: -1 withheld (unmeasured), empty for a grain without a
         // count.

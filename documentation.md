@@ -829,6 +829,7 @@ grain passes, and a grain is counted only when all of them pass:
 | `gate_rms_displacement` | RMS atom-to-site distance above 0.15 of the fitted bond | `-1` |
 | `gate_offlattice` | more than 2 % of atoms more than 0.35 bonds from their site | `-1` |
 | `gate_phase_agreement` | (patch reference) neighbouring patches agree on fewer than 95 % of atoms | `-1` |
+| `gate_phase_split` | (`auto`) the grain's lattice atoms fall into bond-connected pieces on different lattices: a planar fault (stacking fault, twin) cuts it; counted locally instead | counted locally |
 | `gate_face_agreement` | (patch reference) two adjacent patches, whichever was placed from which, agree on fewer than 75 % of the atoms by their shared face: a dislocation loop wider than a patch, which would otherwise be miscounted | `-1` |
 
 Under `--reference local` the `reference` column reads `local`; the patch columns are empty and the `local_*` columns carry the census's own figures (the per-grain table, §3.7).
@@ -842,11 +843,29 @@ defects. Totals (`defects_vacancies` etc.) are over measured grains only, so a
 frame where nothing was measured reads 0 with `defects_grains_measured: 0` —
 read that scalar before any count.
 
-`--reference auto` (the default) uses the global affine lattice and falls back to
-patches when the global fit fails the RMS-displacement or off-lattice gate on a
-grain at least three patches across, and to the local census below when neither
-counts the grain (stderr: `grain N: ... under global/patch; counting it
-locally`). `global` never uses patches, `patch` always does, `local` always
+`--reference auto` (the default) picks a reference per grain from what its
+lattice does, not from how damaged it is, so it needs nothing known about the
+frame beforehand:
+
+1. a single grain filling a periodic box (a cascade simulation) is counted
+   `periodic` when a lattice commensurate with the box holds its atoms;
+2. a grain cut by a planar fault (a stacking fault: its lattice atoms fall
+   into pieces on different lattices) is counted locally;
+3. otherwise its **lattice drift** is measured: local lattices fitted over
+   cubes of `--patch-size` give the smooth deformation of the grain against
+   its one lattice, and the drift is how far that deformation moves an atom,
+   in bonds (column `lattice_drift`). Damage averages out of it (the 75
+   massively-overlapping-cascade frames read 0.02–0.22); a bend does not (a
+   250 Å block bent 1° reads 0.47). Up to 0.3 bonds, one global lattice
+   counts the grain; past it, a grain that bends smoothly is counted against
+   a **bent lattice** (`ref=bent`: one lattice following the fitted bend, so
+   loops and voids are counted as in a straight crystal), and anything else
+   against patches, then locally.
+
+Every reference auto uses resolves ambiguous atoms (as `--resolve-ambiguous`).
+The displacement gates (rms, off-lattice) are not applied under auto: they
+measure damage, and refused heavily damaged crystals one lattice counts
+exactly. `global` never uses patches, `patch` always does, `local` always
 counts locally.
 
 **Local census (`--reference local`).** For grains no single lattice describes:
@@ -1302,7 +1321,7 @@ cannot see:
 
 | frame | run | notes |
 |---|---|---|
-| single crystal in a periodic box that kept its atoms (cascade simulations) | `--reference periodic` | counts against the crystal's one lattice, including defects stored as whole planes (loops grown across the box, collapsed planes), which no local reference sees; V − I is then exactly the sites the box gained or lost. A frame whose lattice is not commensurate with the box, or whose atoms no lattice through it holds, is counted as `auto` counts it, with the reason on stderr |
+| single crystal in a periodic box that kept its atoms (cascade simulations) | `auto` (it picks `periodic`) | counts against the crystal's one lattice, including defects stored as whole planes (loops grown across the box, collapsed planes), which no local reference sees; V − I is then exactly the sites the box gained or lost. A frame whose lattice is not commensurate with the box, or whose atoms no lattice through it holds, is counted as `auto` counts it, with the reason on stderr |
 | polycrystal | `--segment` (`auto`) | each grain global when one lattice fits it, patch when a few do, local otherwise |
 | thin film on a substrate | `--region 'z <= Z' --region 'z > Z'` (`auto`) | substrate and film each against their own lattice |
 | comparison with a reference frame (OVITO's Wigner–Seitz) | `--ws-reference REF` | pure nearest-site occupancy against REF's sites |
@@ -1313,9 +1332,12 @@ grain's line, `reference` in `grains.csv`):
 - defects stored as whole planes across a periodic box are not seen (use
   `periodic` for a single crystal; `auto` warns when a periodic single grain
   counted locally has V − I far from zero);
-- a loop whose shell another loop's rim crosses (loops of 40+ Å packed a few
-  Å apart) is counted atom by atom and loses part of its plane: on a
-  synthetic block of such loops, 5–10 % of their content;
+- a loop whose rim joins a cluster too large to be a region (a dislocation
+  network, a free surface, loops crowded into one) is counted atom by atom
+  and loses the content of its plane. A loop whose rim falls apart into arcs
+  is counted whole: the census links every defect atom within 2 bonds into
+  features and counts a feature of several clusters as one region first
+  (synthetic blocks of 40–50 Å loops packed a few Å apart: exact);
 - `--local-merge partial` is 3–7× faster than the default `union` (a
   128M-atom frame: 7.4 against 49 min) and agrees with it within 0.2 % there, but
   is less exact where loops meet (thin-film substrate I −2.3 % against −0.6 %).
@@ -1326,7 +1348,12 @@ film, counted locally, the substrate is 2387 V / 2040 I against global's
 
 Global and patch are pure Wigner–Seitz, as OVITO's: inside a large loop a few
 atoms sit equally near two sites and come out as Frenkel pairs (net unchanged);
-`--resolve-ambiguous` gives them the site their neighbours agree on.
+`--resolve-ambiguous` (always on under `auto` and `periodic`) gives them the
+site their neighbours agree on, one atom at a time, most constrained first, so
+the labels continued from either side of a loop meet once, on its plane. (Resolved in
+rounds from every side at once, they met on a folded surface: on the Ti
+cascade frames up to 14 % more Frenkel pairs, nearly all an interstitial
+within 1.5 bonds of a vacancy.)
 
 **Where the grains come from** — one of:
 
@@ -1389,7 +1416,7 @@ one row per grain) carry the same fields:
 |---|---|
 | `timestep`, `grain`, `stable_grain` | frame timestep; grain label in this frame; id tracked across a series (equal to `grain` outside one) |
 | `status` | `measured`, `too_small`, `not_crystalline`, `fit_failed` or a `gate_*` name — see §2.9 for each |
-| `reference`, `n_patches`, `n_patches_fitted`, `phase_agreement` | `global`, `patch` or `local`; patch count (fitted rather than inherited from a neighbour); the lowest patch-to-patch agreement (1 for global). Empty for `local` |
+| `reference`, `n_patches`, `n_patches_fitted`, `phase_agreement` | `global`, `periodic`, `bent` (a lattice bent to the grain's fitted deformation, §3.8), `patch` or `local`; patch count (fitted rather than inherited from a neighbour); the lowest patch-to-patch agreement (1 for global). Empty for `local` |
 | `n_atoms`, `n_crystalline`, `structure` | grain atoms; atoms of its majority structure; that structure's PTM code (1 FCC, 2 HCP, 3 BCC; 0 if none was fitted) |
 | `bond` | fitted first-neighbour distance, Å |
 | `pair_fraction`, `pair_rms` | fraction of neighbour pairs the fitted lattice matches, and their RMS residual |
@@ -1403,6 +1430,7 @@ one row per grain) carry the same fields:
 | `net_vacancies`, `gb_net_vacancies` | `V − I` of the interior and boundary classes (the scalars above) |
 | `local_chunks`, `local_defect_atoms`, `local_unresolved` | local census only (empty otherwise): chunks whose `T` was refined; atoms off the lattice, placed by a local fit; of those, the ones with too few lattice atoms around them, each kept on a site of its own |
 | `face_agreement` | lowest agreement between any two adjacent patches on the atoms by their face (1 for global; empty for local) |
+| `lattice_drift` | under `auto`: how far, in bonds, the grain's smooth deformation (fitted to local lattices over `--patch-size` cubes) moves an atom off its one lattice; past 0.3 the grain is counted against a bent lattice, patches or locally (empty when not measured) |
 | `local_regions`, `local_region_atoms`, `local_extended_atoms`, `local_fit_rms` | clusters counted whole as regions and the atoms counted that way; defect atoms in extended defects counted atom by atom; RMS residual of the lattice atoms the origins were fitted to, Å |
 
 Every metric is written whatever the status, so a refused grain shows *why*.
@@ -1500,7 +1528,7 @@ layers become three grains and are each counted.
 | `--seg-mode crystallite\|auto` | segmentation algorithm, as `rmda segment --mode`; default `crystallite`, `auto` is OVITO's (§2.8) |
 | `--ptm-order distance\|voronoi` | PTM neighbour order; default `voronoi` with `--segment --seg-mode auto`, else `distance` |
 | `--dhcp` | recognise double HCP as its own structure (§3.6) |
-| `--reference auto\|global\|patch\|local\|periodic` | reference per grain (§2.9); default `auto`. `periodic`: for a periodic single crystal whose lattice is commensurate with the box (a cascade simulation that kept its sites), Wigner–Seitz against that one lattice with ambiguous atoms resolved, past the displacement gates — the only reference that counts defects stored as whole atomic planes added or removed (interstitial loops grown into strips across the box, collapsed vacancy loops); V − I is then exactly the sites the box gained or lost (0 when no atom left). Where a dislocation spans the box, the lattice is the one that holds the box's atoms. Grains not commensurate with the box, or whose atoms no lattice through the box holds, are counted as `auto` would, with a note on stderr. Under `auto`/`local`, a periodic single grain counted locally whose V − I is far from zero gets a warning pointing here |
+| `--reference auto\|global\|patch\|local\|periodic` | reference per grain (§2.9); default `auto`, which picks `periodic` for a single crystal filling a periodic box, the local census for a grain a planar fault cuts, and otherwise global, bent, patch or local by the grain's lattice drift (column `lattice_drift`). `periodic`: for a periodic single crystal whose lattice is commensurate with the box (a cascade simulation that kept its sites), Wigner–Seitz against that one lattice with ambiguous atoms resolved, past the displacement gates — the only reference that counts defects stored as whole atomic planes added or removed (interstitial loops grown into strips across the box, collapsed vacancy loops); V − I is then exactly the sites the box gained or lost (0 when no atom left). Where a dislocation spans the box, the lattice is the one that holds the box's atoms. Grains not commensurate with the box, or whose atoms no lattice through the box holds, are counted as `auto` would, with a note on stderr. Under `auto`/`local`, a periodic single grain counted locally whose V − I is far from zero gets a warning pointing here |
 | `--patch-size <Å>` | patch edge; default 12 first-neighbour distances |
 | `--local-merge union\|partial` | local census: count an overlapping cluster with its union first (`union`, default, most accurate) or as a partial region at once (`partial`, faster; above) |
 | `--resolve-ambiguous` | global and patch references: an atom more than 0.3 bonds from its nearest site takes the site its neighbours point to, as the local census does. Off by default: every atom goes to its nearest site (Wigner–Seitz, as OVITO counts it), which reports spurious Frenkel pairs inside large dislocation loops where the crystal sits nearly b/2 off the lattice (13–41 per a/2<111> loop of W, 30 in an HCP test block); on, those are gone (design §16.8a). Python `resolve_ambiguous=True`, `rmda run` `resolve_ambiguous = true` |
@@ -3166,7 +3194,7 @@ them weekly and by hand (the `slow` job). They are:
 
 | Ignored tests | What they confirm |
 |---|---|
-| `crates/rmda-cli/tests/ground_truth.rs` | the defect census against synthetic BCC, FCC, HCP and HEA blocks of 10⁵–10⁶ atoms with known loops, voids and point defects (needs python3 with numpy); the 3.5M-atom crowded-loop block |
+| `crates/rmda-cli/tests/ground_truth.rs` | the defect census against synthetic BCC, FCC, HCP and HEA blocks of 10⁵–10⁶ atoms with known loops, voids and point defects (needs python3 with numpy), `auto` exact on each; a bent block (`auto` counts it on a bent lattice); a segmented 4-grain polycrystal (`tools/gen_poly_ground_truth.py`, also needs scipy); the 3.5M-atom crowded-loop block |
 | `crates/rmda-cli/tests/poly3.rs` | the three-lattice polycrystal series and self-image seams |
 | `cna_2m_is_thread_count_independent`, `cna_scale_2m`, `cna_scale_16m` | CNA determinism and scale at 2M and 16M atoms |
 | `emit_100k_xyz`, `emit_10m_xyz` | XYZ writer at 100k and 10M atoms (fixtures for OVITO captures and benchmarks) |

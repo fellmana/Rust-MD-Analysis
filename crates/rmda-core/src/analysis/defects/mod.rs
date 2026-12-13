@@ -22,6 +22,7 @@
 pub mod antisite;
 pub mod census;
 pub mod clusters;
+pub mod curved;
 pub mod explicit;
 pub mod explicit_ws;
 pub mod fit;
@@ -29,6 +30,7 @@ pub mod frame;
 pub mod lattice;
 mod local;
 pub mod patch;
+pub mod phase;
 pub mod voids;
 
 use crate::analysis::ptm::{structure, PtmAtom};
@@ -121,6 +123,11 @@ pub struct DefectsConfig {
     /// The grain-wide fit samples at most this many crystalline atoms' first
     /// shells (patches sample their own).
     pub max_fit_atoms: usize,
+    /// Auto: the largest lattice drift ([`patch::lattice_drift`], in
+    /// first-neighbour distances) at which one lattice counts a grain.
+    /// Beyond it the grain bends or is strained unevenly, and auto tries
+    /// patches, then the local census.
+    pub max_lattice_drift: f64,
     /// Which reference to count against.
     pub reference: ReferenceMode,
     /// Patch edge length, Å. `None` means 12 first-neighbour distances.
@@ -189,6 +196,7 @@ impl Default for DefectsConfig {
             min_phase_agreement: 0.95,
             min_face_agreement: 0.75,
             max_fit_atoms: 200_000,
+            max_lattice_drift: 0.3,
             reference: ReferenceMode::Auto,
             patch_size: None,
             local_merge: LocalMerge::Union,
@@ -258,6 +266,10 @@ pub struct GrainReport {
     /// Lowest agreement between any two face-adjacent patches; patch only
     /// (1 otherwise).
     pub face_agreement: f64,
+    /// How far one lattice is from describing the grain, in first-neighbour
+    /// distances ([`patch::lattice_drift`]); NaN when not measured (only
+    /// `auto` measures it, on grains at least four patches large).
+    pub lattice_drift: f64,
     /// The local census's own figures, for a grain counted locally.
     pub local: Option<LocalStats>,
     /// Counts; meaningful only when `status == Measured`.
@@ -292,6 +304,7 @@ impl GrainReport {
             n_patches_fitted: 1,
             phase_agreement: 1.0,
             face_agreement: 1.0,
+            lattice_drift: f64::NAN,
             local: None,
             interior: ClassCount::default(),
             antisites: None,
@@ -584,7 +597,13 @@ pub fn run_typed(
             ..cfg.clone()
         };
         let mut cfg = cfg;
-        let mut res = if cfg.reference == ReferenceMode::Periodic {
+        // Auto counts a grain that is the whole periodic box as `periodic`
+        // does when its lattice holds the atoms: the crystal's one lattice
+        // sees defects stored as whole planes, which no local lattice does.
+        let whole_box = atoms.len() == positions.len() && cell.pbc.iter().all(|&p| p);
+        let try_periodic = cfg.reference == ReferenceMode::Periodic
+            || (cfg.reference == ReferenceMode::Auto && whole_box);
+        let mut res = if try_periodic {
             let r = one_grain(
                 cell,
                 positions,
@@ -628,10 +647,17 @@ pub fn run_typed(
                     ),
                     Err(e) => e.to_string(),
                 };
-                eprintln!(
-                    "defects: grain {g}: not a periodic single crystal for --reference \
-                     periodic ({why}); counted as auto counts it"
-                );
+                if cfg.reference == ReferenceMode::Periodic {
+                    eprintln!(
+                        "defects: grain {g}: not a periodic single crystal for --reference \
+                         periodic ({why}); counted as auto counts it"
+                    );
+                } else {
+                    eprintln!(
+                        "defects: grain {g}: the whole box, but not one periodic crystal \
+                         ({why}); counting it by lattice drift"
+                    );
+                }
                 cfg = &auto_cfg;
                 one_grain(
                     cell,
@@ -1154,24 +1180,33 @@ fn one_grain(
                 .map(|d| ["x", "y", "z"][d])
                 .collect();
             translations = [0, 1, 2].map(|d| cands[d].first().map(|v| v.0));
-            if !split.is_empty() {
-                // The whole periodic box one grain: the translations that
-                // conserve the atoms, not the majority's (see
-                // [`conserving_translations`]).
-                let whole = atoms.len() == positions.len()
-                    && cell.pbc.iter().all(|&p| p)
-                    && spans.iter().all(|&s| s);
-                let pick = whole
-                    .then(|| conserving_translations(&cands, motif.basis.len(), atoms.len()))
-                    .flatten();
+            // The whole periodic box one grain: the translations that
+            // conserve the atoms, not the majority's (see
+            // [`conserving_translations`]). Checked also when every loop
+            // agrees: a strip of extra or missing plane that every loop
+            // along an axis crosses gives them all the same, wrong count.
+            let whole = atoms.len() == positions.len()
+                && cell.pbc.iter().all(|&p| p)
+                && spans.iter().all(|&s| s);
+            let majority_sites = match translations {
+                [Some(a), Some(b), Some(c)] => Some(
+                    (Mat3 { m: [a, b, c] }.det().abs() * motif.basis.len() as f64).round() as i64,
+                ),
+                _ => None,
+            };
+            let unbalanced = majority_sites.is_some_and(|n| n != atoms.len() as i64);
+            if whole && (!split.is_empty() || unbalanced) {
+                let unstrained = box_cells(cell, &lat.t);
+                let cands = with_box_candidates(&cands, &unstrained);
+                let pick =
+                    conserving_translations(&cands, &unstrained, motif.basis.len(), atoms.len());
                 if let Some((_, diff)) = pick.filter(|p| p.1 != 0) {
                     unconserved_sites = Some(diff);
                 }
                 let how = match pick {
                     Some((p, 0)) if p.iter().zip(&translations).any(|(a, b)| Some(*a) != *b) => {
                         translations = p.map(Some);
-                        "the box's atoms fill the lattice of a minority's translation; \
-                         snapping to it"
+                        "the box's atoms fill the lattice of another translation; snapping to it"
                     }
                     Some((p, d)) if d != 0 => {
                         translations = p.map(Some);
@@ -1180,9 +1215,23 @@ fn one_grain(
                     }
                     _ => "snapping to the translation most give",
                 };
+                if split.is_empty() {
+                    eprintln!(
+                        "defects: grain {g}: the loops round the box agree, but their lattice \
+                         holds {} sites for {} atoms (a plane every loop crosses); {how}",
+                        majority_sites.unwrap_or(0),
+                        atoms.len()
+                    );
+                } else {
+                    eprintln!(
+                        "defects: grain {g}: loops round the box along {split} disagree by a \
+                         lattice vector (a dislocation); {how}"
+                    );
+                }
+            } else if !split.is_empty() {
                 eprintln!(
                     "defects: grain {g}: loops round the box along {split} disagree by a \
-                     lattice vector (a dislocation); {how}"
+                     lattice vector (a dislocation); snapping to the translation most give"
                 );
             }
             (local, spans)
@@ -1273,7 +1322,28 @@ fn one_grain(
             }
         });
     };
-    let neighbours: Option<&census::Neighbours> = cfg.resolve_ambiguous.then_some(&neighbours);
+    // Auto counts with ambiguous atoms resolved: plain Wigner–Seitz puts
+    // spurious Frenkel pairs inside every large loop (design §16.8a).
+    let auto = cfg.reference == ReferenceMode::Auto;
+    // Auto: a planar defect right across the grain (a stacking fault, a
+    // twin) leaves a piece of it off the lattice's phase, which neither one
+    // lattice nor patches sharing its index space can count.
+    if auto {
+        let _t = crate::prof::StageTimer::start("defects.grain.phase");
+        if let Some((n, f)) =
+            phase::off_phase_piece(lat, &local, crystalline_local, &neighbours, par)
+        {
+            eprintln!(
+                "defects: grain {g}: a planar defect cuts it: {n} lattice atoms ({:.0} % of them \
+                 off the lattice) lie past it, off the main piece's phase",
+                100.0 * f
+            );
+            rep.status = Status::GateFailed("gate_phase_split");
+            return Ok((rep, None));
+        }
+    }
+    let neighbours: Option<&census::Neighbours> =
+        (cfg.resolve_ambiguous || auto).then_some(&neighbours);
     let run_census = |r: &dyn lattice::Reference| {
         census::census(
             &census::CensusInput {
@@ -1290,12 +1360,18 @@ fn one_grain(
             par,
         )
     };
+    // Auto's global and patch references are judged by whether one lattice
+    // (or one index space) describes the grain, not by how far its atoms
+    // are from it: in a damaged crystal the displacement metrics measure
+    // the damage (5-10 % of the atoms of a cascade frame are off a lattice
+    // that counts it exactly).
+    let displacement_gates = !auto;
     let gate = |rep: &GrainReport| -> Status {
         if rep.pair_fraction < cfg.min_pair_fraction {
             Status::GateFailed("gate_pair_fraction")
-        } else if rep.rms_displacement > cfg.max_rms_displacement * rep.bond {
+        } else if displacement_gates && rep.rms_displacement > cfg.max_rms_displacement * rep.bond {
             Status::GateFailed("gate_rms_displacement")
-        } else if rep.offlattice_fraction > cfg.max_offlattice_fraction {
+        } else if displacement_gates && rep.offlattice_fraction > cfg.max_offlattice_fraction {
             Status::GateFailed("gate_offlattice")
         } else if rep.phase_agreement < cfg.min_phase_agreement {
             Status::GateFailed("gate_phase_agreement")
@@ -1326,26 +1402,48 @@ fn one_grain(
         (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max)
     };
     let mut c = None;
-    // Auto: a grain whose atoms are clearly too far from the global lattice
-    // fails the displacement gates whatever the census finds, and falls back
-    // to patches or the local census. A sample of its atoms says so for a
-    // fraction of the census's cost (thin film as one grain: 8.6 s; the 128M
-    // frame: 69 s for two grains). Only a clear failure skips the census, so
-    // no grain that could pass is refused.
-    let mut skip_global = false;
-    if cfg.reference == ReferenceMode::Auto {
-        let _t = crate::prof::StageTimer::start("defects.grain.estimate");
-        let (rms, off) = displacement_estimate(cell, lat, &local, rep.bond, par);
-        if rms > ESTIMATE_RMS_MARGIN * cfg.max_rms_displacement * rep.bond
-            || off > ESTIMATE_OFF_MARGIN * cfg.max_offlattice_fraction
-        {
-            rep.rms_displacement = rms;
-            rep.offlattice_fraction = off;
-            rep.status = gate(&rep);
-            skip_global = true;
+    // Auto: one lattice counts the grain when it does not drift from the
+    // grain's own local lattices (a bend, an uneven strain, a wrong snap);
+    // otherwise patches, then (in the caller) the local census.
+    let mut drifts = false;
+    let mut bent = None;
+    if auto {
+        let _t = crate::prof::StageTimer::start("defects.grain.drift");
+        if let Some(d) = patch::deformation(
+            lat,
+            cell,
+            &local,
+            crystalline_local,
+            &source,
+            patch_size,
+            par,
+        ) {
+            rep.lattice_drift = d.drift;
+            drifts = d.drift > cfg.max_lattice_drift;
+            // A grain that bends smoothly, spanning no periodic axis (a
+            // quadratic field is not periodic): one index space bent along
+            // with it counts it as one lattice counts a straight grain.
+            if drifts && !fitted.snapped.iter().any(|&s| s) && d.residual <= cfg.max_lattice_drift {
+                eprintln!(
+                    "defects: grain {g}: bends (lattice drift {:.2} bonds); counted against a \
+                     bent lattice (residual {:.2})",
+                    d.drift, d.residual
+                );
+                bent = Some(curved::CurvedLattice::new(lat.clone(), d));
+            }
         }
     }
-    if cfg.reference != ReferenceMode::Patch && !skip_global {
+    if let Some(b) = &bent {
+        let b_c = {
+            let _t = crate::prof::StageTimer::start("defects.grain.census");
+            run_census(b)?
+        };
+        rep.reference = "bent";
+        record(&mut rep, &b_c);
+        rep.status = gate(&rep);
+        return Ok((rep, Some(b_c)));
+    }
+    if cfg.reference != ReferenceMode::Patch && !drifts {
         let g_c = {
             let _t = crate::prof::StageTimer::start("defects.grain.census");
             run_census(lat)?
@@ -1354,15 +1452,15 @@ fn one_grain(
         rep.status = gate(&rep);
         c = Some(g_c);
     }
-    let displacement_gate = matches!(
-        rep.status,
-        Status::GateFailed("gate_rms_displacement") | Status::GateFailed("gate_offlattice")
-    );
     let want_patch = match cfg.reference {
         ReferenceMode::Patch => true,
         ReferenceMode::Global | ReferenceMode::Local | ReferenceMode::Periodic => false,
-        ReferenceMode::Auto => displacement_gate && extent >= 3.0 * patch_size,
+        ReferenceMode::Auto => drifts && extent >= 3.0 * patch_size,
     };
+    if auto && drifts && !want_patch {
+        rep.status = Status::GateFailed("gate_lattice_drift");
+        return Ok((rep, None));
+    }
     if want_patch {
         let _t = crate::prof::StageTimer::start("defects.patch");
         let pl = patch::build(
@@ -1398,44 +1496,6 @@ fn one_grain(
         c = Some(p_c);
     }
     Ok((rep, c))
-}
-
-/// Auto skips the global census when a sample's rms displacement exceeds
-/// the gate by this factor, or its off-lattice fraction by the next.
-const ESTIMATE_RMS_MARGIN: f64 = 1.5;
-const ESTIMATE_OFF_MARGIN: f64 = 2.0;
-
-/// The census's displacement metrics, estimated from up to 200 000 of the
-/// grain's atoms chosen by position: rms distance to the nearest site of
-/// `lat`, and the fraction farther than 0.35 bonds (as the census measures
-/// them). Summed in fixed chunks, so the same at any thread count.
-fn displacement_estimate(
-    cell: &UnitCell,
-    lat: &lattice::AffineLattice,
-    local: &[Coord3],
-    bond: f64,
-    par: &Par,
-) -> (f64, f64) {
-    let idx: Vec<u32> = (0..local.len() as u32).collect();
-    let sample = place_sample(cell, &idx, |k| local[k as usize], 200_000);
-    if sample.is_empty() {
-        return (0.0, 0.0);
-    }
-    let off2 = (0.35 * bond).powi(2);
-    let parts = par.map_chunks(sample.len(), |lo, hi| {
-        let (mut s2, mut off) = (0.0f64, 0usize);
-        for &k in &sample[lo..hi] {
-            let d2 = lattice::Reference::nearest(lat, local[k as usize]).2;
-            s2 += d2;
-            off += usize::from(d2 > off2);
-        }
-        (s2, off)
-    });
-    let (s2, off) = parts
-        .into_iter()
-        .fold((0.0, 0usize), |a, b| (a.0 + b.0, a.1 + b.1));
-    let n = sample.len() as f64;
-    ((s2 / n).sqrt(), off as f64 / n)
 }
 
 /// Same-grain first-shell neighbour vectors of a grain's atoms, on demand.
@@ -2022,42 +2082,100 @@ fn loop_candidates(loops: &[([i64; 3], Coord3)]) -> [Vec<(Coord3, usize)>; 3] {
     votes
 }
 
+/// Each box vector in the lattice `t`'s cell coordinates, unrounded: the
+/// cell counts of an unstrained lattice (the preliminary fit's) along each
+/// axis.
+fn box_cells(cell: &UnitCell, t: &Mat3) -> [Coord3; 3] {
+    [0, 1, 2].map(|d| {
+        let mut e = [0i64; 3];
+        e[d] = 1;
+        t.solve(cell.shift_vector(e)).unwrap_or([f64::NAN; 3])
+    })
+}
+
+/// The loops' candidates plus, per axis, the box's own cell counts under
+/// the unstrained lattice (rounded, and one cell more or fewer along the
+/// axis's largest component), with no votes. A strip of extra or missing
+/// plane that every loop along an axis crosses hides the crystal's own
+/// count from the loops (Ti-tabgap-2: every x loop counts 69 cells, at 1.4 %
+/// strain, where the atoms fill 70); the box still holds it.
+fn with_box_candidates(
+    cands: &[Vec<(Coord3, usize)>; 3],
+    unstrained: &[Coord3; 3],
+) -> [Vec<(Coord3, usize)>; 3] {
+    let mut out = cands.clone();
+    for d in 0..3 {
+        let n0 = unstrained[d];
+        if n0.iter().any(|x| !x.is_finite()) {
+            continue;
+        }
+        let r = n0.map(f64::round);
+        let big = (0..3)
+            .max_by(|&i, &j| r[i].abs().total_cmp(&r[j].abs()))
+            .unwrap_or(d);
+        for step in [0.0, -1.0, 1.0] {
+            let mut c = r;
+            c[big] += step * if r[big] < 0.0 { -1.0 } else { 1.0 };
+            if !out[d]
+                .iter()
+                .any(|(o, _)| (0..3).all(|k| (o[k] - c[k]).abs() <= 1e-6))
+            {
+                out[d].push((c, 0));
+            }
+        }
+    }
+    out
+}
+
 /// For a grain that is the whole periodic box, where loops round the box
-/// disagree (a dislocation spans it): the candidate translations whose
-/// lattice holds as many sites as there are atoms, `|det N| * basis` sites,
-/// closest to `n_atoms`; ties to the most votes. A box-spanning dislocation
-/// bounds a strip of extra or missing plane, so going round the box on one
-/// side of it crosses one plane more than on the other. The majority side is
-/// whichever the strip covers most of, not the crystal the atoms were cut
-/// from: counting against it books a whole plane (thousands of sites) as
-/// vacancies or interstitials, and V - I is then off by exactly one plane.
-/// The crystal that conserves the atoms is the one they were cut from
-/// (atoms are not created or lost in a periodic box). Returns the
+/// disagree (a dislocation spans it) or agree on a lattice that does not
+/// hold the atoms: the candidate translations whose lattice holds as many
+/// sites as there are atoms, `|det N| * basis` sites, closest to `n_atoms`;
+/// ties to the least strain against the unstrained lattice (`unstrained`,
+/// the box in its cell coordinates), then to the most votes. A box-spanning
+/// dislocation bounds a strip of extra or missing plane, so going round the
+/// box on one side of it crosses one plane more than on the other. The
+/// majority side is whichever the strip covers most of, not the crystal the
+/// atoms were cut from: counting against it books a whole plane (thousands
+/// of sites) as vacancies or interstitials, and V - I is then off by exactly
+/// one plane. The crystal that conserves the atoms is the one they were cut
+/// from (atoms are not created or lost in a periodic box). Returns the
 /// translations and their lattice's sites minus `n_atoms`; `None` where any
 /// axis has no candidate.
 fn conserving_translations(
     cands: &[Vec<(Coord3, usize)>; 3],
+    unstrained: &[Coord3; 3],
     n_basis: usize,
     n_atoms: usize,
 ) -> Option<([Coord3; 3], i64)> {
-    const TOP: usize = 4;
-    let mut best: Option<(i64, usize, [Coord3; 3])> = None;
+    const TOP: usize = 8;
+    let strain = |d: usize, c: &Coord3| -> f64 {
+        let n0 = unstrained[d];
+        if n0.iter().any(|x| !x.is_finite()) {
+            return 0.0;
+        }
+        ((0..3).map(|k| (c[k] - n0[k]).powi(2)).sum::<f64>()).sqrt()
+    };
+    let mut best: Option<(i64, f64, usize, [Coord3; 3])> = None;
     for a in cands[0].iter().take(TOP) {
         for b in cands[1].iter().take(TOP) {
             for c in cands[2].iter().take(TOP) {
                 let det = Mat3 { m: [a.0, b.0, c.0] }.det().abs();
                 let diff = (det * n_basis as f64).round() as i64 - n_atoms as i64;
                 let votes = a.1 + b.1 + c.1;
-                let better = best.map_or(true, |(d, v, _)| {
-                    diff.abs() < d.abs() || (diff.abs() == d.abs() && votes > v)
+                // Strain in cells, to 0.01 so noise does not outrank votes.
+                let st = ((strain(0, &a.0) + strain(1, &b.0) + strain(2, &c.0)) * 100.0).round();
+                let better = best.map_or(true, |(d, s, v, _)| {
+                    diff.abs() < d.abs()
+                        || (diff.abs() == d.abs() && (st < s || (st == s && votes > v)))
                 });
                 if better {
-                    best = Some((diff, votes, [a.0, b.0, c.0]));
+                    best = Some((diff, st, votes, [a.0, b.0, c.0]));
                 }
             }
         }
     }
-    best.map(|b| (b.2, b.0))
+    best.map(|b| (b.3, b.0))
 }
 
 #[cfg(test)]
@@ -2126,13 +2244,37 @@ mod tests {
         let x = vec![([51.0, 0.0, 0.0], 9), ([50.0, 0.0, 0.0], 3)];
         let y = vec![([0.0, 50.0, 0.0], 12)];
         let z = vec![([0.0, 0.0, 50.0], 12)];
+        let none = [[f64::NAN; 3]; 3];
         let (t, d) =
-            conserving_translations(&[x.clone(), y.clone(), z.clone()], 4, 500_000).unwrap();
+            conserving_translations(&[x.clone(), y.clone(), z.clone()], &none, 4, 500_000).unwrap();
         assert_eq!((t[0], d), ([50.0, 0.0, 0.0], 0));
         // Atoms no candidate holds: the nearest, and the shortfall reported.
-        let (t, d) = conserving_translations(&[x, y.clone(), z.clone()], 4, 520_000).unwrap();
+        let (t, d) =
+            conserving_translations(&[x, y.clone(), z.clone()], &none, 4, 520_000).unwrap();
         assert_eq!((t[0], d), ([51.0, 0.0, 0.0], -10_000));
         // An axis without loops: nothing to choose.
-        assert!(conserving_translations(&[vec![], y, z], 4, 500_000).is_none());
+        assert!(
+            conserving_translations(&[vec![], y.clone(), z.clone()], &none, 4, 500_000).is_none()
+        );
+    }
+
+    #[test]
+    fn a_strip_every_loop_crosses_is_found_from_the_box() {
+        // HCP-like, 4 sites per cell, 70 x 40 x 44 = 492800 sites. Every x
+        // loop crosses a missing-plane strip and counts 69; the box, in the
+        // unstrained lattice's cells, still holds 70.
+        let x = vec![([69.0, 0.0, 0.0], 12)];
+        let y = vec![([0.0, 40.0, 0.0], 8), ([0.0, 41.0, 0.0], 3)];
+        let z = vec![([0.0, 0.0, 44.0], 12)];
+        let unstrained = [[69.97, 0.0, 0.0], [0.0, 40.02, 0.0], [0.0, 0.0, 44.01]];
+        let none = [[f64::NAN; 3]; 3];
+        let plain = conserving_translations(&[x.clone(), y.clone(), z.clone()], &none, 4, 492_800);
+        assert_ne!(plain.unwrap().1, 0);
+        let c = with_box_candidates(&[x, y, z], &unstrained);
+        let (t, d) = conserving_translations(&c, &unstrained, 4, 492_800).unwrap();
+        assert_eq!(
+            (t, d),
+            ([[70.0, 0.0, 0.0], [0.0, 40.0, 0.0], [0.0, 0.0, 44.0]], 0)
+        );
     }
 }

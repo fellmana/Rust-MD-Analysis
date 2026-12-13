@@ -110,6 +110,11 @@ class Block:
         self.taken = np.zeros(len(self.pos), dtype=bool)  # sites a feature uses
 
 
+# With --within: feature spheres must lie within this distance of the block's
+# centre (gen_poly_ground_truth.py keeps them inside one Voronoi grain).
+WITHIN = None
+
+
 def place(rng, lengths, r: float, placed: list, gap: float, near=None):
     """A centre for a feature of radius `r` (A): `gap` A clear of every placed
     one and 25 A inside the block; with `near` (centre, radius), at `gap`
@@ -121,7 +126,13 @@ def place(rng, lengths, r: float, placed: list, gap: float, near=None):
     if np.all(hi == hi[0]):
         hi = float(hi[0])
     for _ in range(4000):
-        if near is None:
+        if near is None and WITHIN is not None:
+            # Uniform in the ball of WITHIN - r about the block's centre.
+            if WITHIN <= r:
+                return None
+            d = rng.normal(size=3)
+            c = lengths / 2 + d / np.linalg.norm(d) * (WITHIN - r) * rng.uniform() ** (1 / 3)
+        elif near is None:
             c = rng.uniform(lo, hi, 3)
         else:
             d = rng.normal(size=3)
@@ -129,6 +140,8 @@ def place(rng, lengths, r: float, placed: list, gap: float, near=None):
             c = near[0] + d * (near[1] + r + gap)
             if np.any(c < lo) or np.any(c > hi):
                 continue
+        if WITHIN is not None and np.linalg.norm(c - lengths / 2) + r > WITHIN:
+            continue
         if all(np.linalg.norm(c - q) >= rr + r + gap for q, rr in placed):
             return c
     return None
@@ -159,6 +172,8 @@ def main(argv=None) -> int:
     ap.add_argument("--bend", type=float, default=0.0, help="degrees of bend about y across x")
     ap.add_argument("--sigma", type=float, default=0.05, help="thermal noise, A")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--within", type=float, default=None,
+                    help="keep every feature within this distance (A) of the block's centre")
     ap.add_argument("--lattice-a", type=float, default=None,
                     help="lattice parameter a, A (default the structure's: W 3.165, Ni 3.52, "
                          "Zr 3.232; CoCrFeMnNi ~3.59)")
@@ -185,6 +200,8 @@ def main(argv=None) -> int:
     nn = spec["nn"](A, c_len)
     n = args.cells
     counts = (n, max(1, round(n * A / cellvec[1])), max(1, round(n * A / cellvec[2])))
+    global WITHIN
+    WITHIN = args.within
     rng = np.random.default_rng(args.seed)
     blk = Block(counts, cellvec, spec["basis"])
     lengths = blk.lengths
@@ -233,7 +250,7 @@ def main(argv=None) -> int:
         h = (math.floor(c @ nvec / spacing) + 0.5) * spacing
         c = c + (h - c @ nvec) * nvec
         placed.append((c, r + 2 * A))
-        loops.append({"kind": kind, "n": nvec, "b": bmag, "h": h, "centre": c, "r": r, "id": len(truth),
+        loops.append({"kind": kind, "n": nvec, "b": bmag, "h": h, "spacing": spacing, "centre": c, "r": r, "id": len(truth),
                       "frank": fam == "frank"})
         burgers = {"001": "a<001>", "111": "a/2<111>", "110": "a/2<110>", "c": "c[0001]",
                    "a": "a/3<11-20>", "frank": "a/3<111> (Frank)"}[fam]
@@ -268,8 +285,14 @@ def main(argv=None) -> int:
                     blk.extra_owner.append(lp["id"])
                 truth[lp["id"]]["interstitials"] = int(sel.sum())
         elif lp["kind"] == "vacancy_loop":
-            # One period of lattice planes centred on the disc plane, removed.
-            sel = disc & (height >= lp["h"] - lp["b"] / 2) & (height < lp["h"] + lp["b"] / 2) & blk.keep
+            # One period of lattice planes about the disc plane, removed. The
+            # window's edges lie midway between planes (planes are at
+            # h + (k + 1/2) spacing): for b = a/2<111> in BCC (three spacings)
+            # h +- b/2 are planes themselves, and rounding took two or four
+            # atoms from some rows instead of three (the field then closing
+            # the gap by b put two atoms 0.1 bond apart).
+            lo = lp["h"] - math.floor(lp["b"] / (2 * lp["spacing"]) + 1e-6) * lp["spacing"]
+            sel = disc & (height >= lo) & (height < lo + lp["b"]) & blk.keep
             blk.keep[sel] = False
             blk.taken[sel] = True
             truth[lp["id"]]["vacancies"] = int(sel.sum())
@@ -292,7 +315,12 @@ def main(argv=None) -> int:
     def free_site(c: np.ndarray, rad: float):
         """The free site nearest `c` with its first shell free."""
         d = np.linalg.norm(blk.pos - c, axis=1)
-        for s in np.argsort(d)[:200]:
+        # Many sites of a perfect lattice are equally far from `c`. The
+        # default argsort breaks those ties differently on different CPUs
+        # (numpy's AVX-512 sort), so the same seed built a different block
+        # on CI than on a laptop; rounded distances in a stable sort break
+        # them by atom index everywhere.
+        for s in np.argsort(np.round(d, 6), kind="stable")[:200]:
             if blk.taken[s] or not blk.keep[s]:
                 continue
             shell = np.linalg.norm(blk.pos - blk.pos[s], axis=1) < 1.2 * A

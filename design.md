@@ -1506,9 +1506,9 @@ grains (films, bent crystals, gradients):
    upper face is labelled by its patch and, at its image, by the patch across the face; the labels are
    compared as the census keys them (wrapped by `census::canonical_site`). Clean periodic crystals,
    the 200-patch seam test included, read 1.
-3. **Modes** (`--reference`): `auto` (default) uses (b) and switches to patches only when (b) fails the
-   displacement gates on a grain at least three patches across; `global`, `patch` force a mode. Columns
-   `reference`, `n_patches`, `n_patches_fitted`, `phase_agreement`, `face_agreement`.
+3. **Modes** (`--reference`): `auto` (default) chooses per grain by §16.3e; `global`, `patch` force a
+   mode. Columns `reference`, `n_patches`, `n_patches_fitted`, `phase_agreement`, `face_agreement`,
+   `lattice_drift`.
 
 **Quality gates** (per grain, `DefectsConfig`):
 
@@ -1569,6 +1569,26 @@ The local census counts it without a lattice for the grain:
      crystal let the fill creep outward: +1459 vacancies on the cut's faces);
    - anything else (a cluster too large or too incoherent on its own) is
      counted atom by atom and reported as extended defects.
+
+   **Whole features first.** A large loop's rim is the only part of it off
+   the lattice, and its atoms are not all bulk-coordinated (a collapsed
+   disc's rim has 7–13 neighbours), so at 12 neighbours it falls apart into
+   arcs. An arc's sphere holds part of the rim and none of the disc, and its
+   shell crosses the loop's plane: it is incoherent, or it counts the arc
+   without the plane (an isolated 873-vacancy loop of 40 Å counted 164 V
+   and 61 spurious I). So every defect atom off the grain boundary,
+   whatever its coordination, is linked at 2 bonds into **features**, and a
+   feature joining at least two pieces (clusters, or a cluster and atoms of
+   none) with no cluster too large is tried first as one region over its
+   sphere, grown a bond at a time (up to 6 bonds and half its radius) until
+   its shell is coherent. It is kept when whole (shell full, at most 2 open
+   sites) and replaces its clusters' candidates at the first one's place in
+   the order; otherwise its clusters go on as before. A region's shell fit
+   starts from its chunk's `T`; a large loop in the chunk strains that (a
+   17 Å loop: 2 % dilation and shear, and a fit only 70 % of a coherent shell
+   agreed with), so a shell short of coherent is fitted again from the
+   grain's `T`, keeping the better. Large crowded a/2<111> loop blocks (3.5M
+   atoms, three seeds) went from −758 I / −2138 V to exact.
 4. **Conservation.** Every grain atom is on exactly one counted site, so both
    classes conserve, and the check is asserted. Unlike the global and patch
    census this holds **by construction** (sites are only made where atoms or
@@ -1576,14 +1596,12 @@ The local census counts it without a lattice for the grain:
    bookkeeping bugs, not a wrong count; a vacancy lost at a region's edge, or
    an interstitial loop's content left to `net_vacancies`, conserves too.
 
-A grain `auto` will fall back is not tried at full cost: its setup (structure, orientation, the
-neighbour sample) is computed once; the global census is skipped when a 200k-atom sample of its
-displacement metrics is clearly over a gate (rms > 1.5×, off-lattice > 2× the limit); the patch census
-when the patches already fail phase or face agreement. The counts equal those of running every
-reference in full; thin film as one grain: `defects.grain` 30.4 s against 46.9 s.
+A grain `auto` falls back on is not tried at full cost: its setup (structure, orientation, the
+neighbour sample) is computed once, and the patch census is skipped when the patches already fail
+phase or face agreement.
 
-`--reference auto` falls back to it for any grain the global and patch
-references refuse. Limits: the interstitial content of a dislocation network (its
+`--reference auto` falls back to it for a grain a planar fault cuts, and for one
+neither a bent lattice nor patches count (§16.3e). Limits: the interstitial content of a dislocation network (its
 extra planes) cannot be assigned locally. Only the rim of a complex larger than a
 region counts, so the interstitial count is a lower bound where extended defects
 are reported. The vacancy count is not affected. `net_vacancies` (V − I) reports
@@ -1647,6 +1665,57 @@ Alternatives measured and not used:
 Merging much faster than that needs a different merge rule, which is a
 change of method to be validated, not an optimisation: `--local-merge
 partial` is such a rule (§16.8).
+
+#### 16.3e Choosing the reference (`auto`), drift, phase split, bent lattice
+
+`auto` used to take the global lattice unless the grain failed the displacement gates (rms ≤ 0.15
+bond, off-lattice ≤ 2 %), then patches, then the local census. Those gates measure damage, not whether
+one lattice describes the grain: every massively-overlapping-cascade frame failed them and was
+counted locally, which cannot see planes stored across a periodic box. `auto` now asks, per grain:
+
+1. **Periodic.** A single grain filling a fully periodic box is tried `periodic` (§16.3b): a lattice
+   commensurate with the box holding as many sites as atoms. Its candidate translations of the box
+   vectors are those of bond walks round the box, **and** the box vectors' rounded lattice
+   coordinates ±1 along the largest component (with no votes), ranked by atom balance, then strain
+   against the unstrained lattice, then votes. Before, only walk candidates were tried, and Ti-tabgap-2
+   (70 cells along x, every walk reading 69 at 1.4 % strain) fell back; all 75 cascade frames now
+   conserve. When the loops agree but their lattice does not hold the atoms, the box candidates are
+   tried too.
+2. **Phase split** (`defects/phase.rs`). The grain's lattice atoms are joined over their bonds; a
+   piece of at least max(50, 0.5 % of the atoms) of which half sit more than 0.35 bond off the main
+   piece's lattice (its mean offset removed) is on another lattice: a planar fault cuts the grain
+   (`gate_phase_split`), and it is counted locally. An asymmetric intrinsic fault slab: global
+   132 V / 130 I spurious, local 2 V / 0 I (true).
+3. **Lattice drift** (`patch::deformation`). Voxels of `--patch-size` with at least 60 fit atoms
+   each fit their own `T_v` (unsnapped); `F_v = T_v T⁻¹` is the local deformation against the
+   grain's lattice. A linear field `F(r) = F₀ + G r` is fitted over the voxels (weighted by atoms,
+   small ridge on `G`), implying `u(r) = (F₀ − I) r + ½ G r r`; the drift is max |u| over the voxels,
+   in bonds. Bond vectors do not see translations, so damage moves `F_v` locally and at random and
+   averages out (cascade frames 0.02–0.22); a bend or a lattice snapped to the wrong translation
+   drifts coherently (250 Å block bent 1°: 0.47, 2°: 0.92). Drift ≤ 0.3 bond: the global census,
+   ambiguous atoms resolved, no displacement gates.
+4. **Bent lattice** (`defects/curved.rs`). Past 0.3, a grain that spans no periodic axis and whose
+   next order is small (a quadratic `F` fitted beside the linear one moves atoms ≤ 0.3 bond more)
+   is counted against sites `X + u(X)`, `X` the global lattice's sites: one index space bent with
+   the grain, so a loop's plane or a void is counted as in a straight crystal, with no patch seams or
+   regions to merge. `nearest` undeforms the point (three fixed-point steps) and takes the best of
+   the global nearest site and its first shell. Bent blocks 1–8° and bent polycrystals: exact.
+5. Otherwise patches (at least three patch sizes across), then the local census.
+
+**Ambiguous atoms, most constrained first** (`census::resolve_ordered`). Near a large loop a slab of
+crystal sits about b/2 off the lattice, every atom in it ambiguous. Resolved in rounds from every side
+at once, the labels continued from above and below the plane met on a folded surface, and a row
+crossing it three times holds a vacancy and an interstitial more than the loop. One atom at a time,
+the one whose labelled neighbours agree most (then disagree least, then fit best; ties by site and
+position, never file order), takes its site: each side's front grows through its half and they meet
+once, on the plane. On the Ti cascade frames this removed up to 14 % of the pairs (tabgap-2
+2636 → 2279), nearly all an interstitial within 1.5 bonds of a vacancy (rounds: 356; ordered: 26).
+
+**Islands** (`frame::absorb_islands`). Segmentation makes a grain of any coherent patch of another
+structure or orientation: inside a grain that is a defect (the FCC core of a large collapsed loop in
+a bent BCC grain, 122 atoms: its 368 vacancies counted 72). A segmented grain under 5000 atoms and
+2 % of the grain around it, with that grain the only one among its atoms' 30 nearest neighbours, is
+relabelled as it.
 
 ### 16.4 Region classes
 
@@ -1991,8 +2060,8 @@ conservation, and global and patch modes agreeing exactly on perfect and planted
 - Thermal false-positive statistics: 0 interior false positives over ~88k interior-atom-frames at
   σ = 0.07 Å is not enough for "≤ 1 per 10⁶".
 - Missing cases: crowdions, 4–64-site vacancy clusters, SIA loops; HCP Zr with fitted c/a; slabs with
-  adatoms and surface vacancies; bicrystals with defects at 0, 1, 2 and 5 a from the GB; a bent crystal
-  with known counts in a large box; a thin-film differential against OVITO WS on a frame pair without
+  adatoms and surface vacancies; bicrystals with defects at 0, 1, 2 and 5 a from the GB (the
+  polycrystal generator covers grains, not distances from a boundary); a thin-film differential against OVITO WS on a frame pair without
   shear.
 
 #### 16.8a Ground truth, net content and plane balance
@@ -2006,6 +2075,23 @@ Three checks that need no reference lattice and no other code's answer, in `tool
   vacancies, divacancies and <110> dumbbells, features placed close (4 Å) so their clusters meet,
   an optional bend (no single lattice fits) and thermal noise. The evaluator assigns every V and I
   found to the nearest feature and reports the error per kind and the spurious defects.
+  The vacancy-loop window's edges lie midway between lattice planes: for a/2<111> in BCC (three
+  plane spacings per b) `h ± b/2` were planes themselves, and rounding removed two or four atoms
+  from some rows instead of three; the field closing the gap by b then put two atoms 0.1 bond apart.
+  The truth's V − I stayed consistent, so every census read +N V / +N I "spurious pairs" on
+  collapsed discs (large crowded blocks: +53 to +400), which were the block's, not the census's.
+  Candidate sites are sorted stably on rounded distances, so a seed builds the same block on every
+  CPU (unstable `argsort` tie-breaking differed with AVX-512). `--within R` places features in a
+  ball of radius R about the block's centre.
+- **`gen_poly_ground_truth.py`.** A periodic box of Voronoi grains, each carved from its own
+  `gen_ground_truth.py` block (own seed, random rotation, features within the cell's inscribed
+  sphere); boundary atoms of two grains closer than 0.7 bond are thinned, noise is added after
+  carving, and a `true_grain` column is written. A feature not wholly inside its cell (radius +
+  3 bonds) is `excluded`; the evaluator skips it and the defects on it, takes minimum-image
+  distances, and reports the census's boundary class apart from spurious interior defects. With
+  `--segment` and `auto`, every interior feature of 4–8-grain boxes (straight and bent 2°, up to
+  0.86M atoms) is exact; boundary-class vacancies (180–1260) depend on the reference and on
+  segmentation, the thinning having no defined site content.
 - **`net_content.py`.** V − I inside a closed band of crystal from integer lattice labels walked
   over its bonds: lattice sites within the band's middle (the labels' fitted map to positions) −
   atoms on them. The walk starts on the nearest valid lattice site (a start point off the lattice,
@@ -2020,7 +2106,13 @@ Three checks that need no reference lattice and no other code's answer, in `tool
   near a cut are split arbitrarily; their number bounds the comparison.
 
 **Results** (error against the truth; FP = Frenkel pairs; `tests/ground_truth.rs` runs both
-generators with fixed seeds and fails if any kind's error under global, local or partial grows):
+generators with fixed seeds and fails if any kind's error under auto, global, local or partial
+grows). On the regenerated blocks (vacancy-loop window fixed) `auto` is exact on every one the tests
+build: BCC free, periodic, bent 3° (counted against a bent lattice) and 3.5M-atom crowded; FCC,
+Frank loops, HEA and HCP; and every interior feature of a 4-grain bent polycrystal under
+`--segment`. Local is exact on all but the FCC block (+5 V in one vacancy loop) and the
+polycrystal (−3 I in one loop, 3 interstitials at no feature). The table below predates the fix,
+and its loop errors include the generator's:
 
 | case | global | local |
 |---|---|---|
@@ -2195,8 +2287,10 @@ of the shell on its labelled sites. The crowded block's vacancy loops then lose 
 the loops' content). The rest are loops whose shells another
 loop's rim crosses (the walk's circuits disagree by 0.5–2 %), which only a region holding both could
 count, larger than `REGION_MAX`. On real frames the strained-shell path leaves the Al frame's 16
-exact shells exact. Pinned by `large_crowded_loops_are_counted_on_strained_shells` (ignored; release
-only).
+exact shells exact. Those numbers were measured on blocks with the generator's vacancy-loop bug
+(above); with it fixed, and whole-feature regions with the grain-`T` refit (§16.3d), the crowded
+block is exact under local and auto, as `large_crowded_loops_are_counted_on_strained_shells`
+(ignored; release only) pins.
 
 **Regions as unions of their parts.** A loop can lie between regions accepted before it: on the thin
 film's substrate, two 59 and 49 Å spheres of chained features 50–70 Å away each hold part of a

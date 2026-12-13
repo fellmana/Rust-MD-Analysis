@@ -5,7 +5,7 @@
 //! close so their clusters meet, and `tools/eval_ground_truth.py` assigns
 //! every vacancy and interstitial found to the feature it belongs to. The
 //! limits below are what the census achieves; a change that makes any
-//! of them worse fails here.
+//! of them worse fails here. `auto`, the default, is exact on every block.
 //!
 //! Needs python3 with numpy (as the Python binding tests do): skipped
 //! without it. Each test generates and counts blocks of 10^5-10^6 atoms, so
@@ -28,13 +28,18 @@ fn tempdir(tag: &str) -> PathBuf {
 
 /// Whether the test can run here: python3 with numpy.
 fn runnable() -> bool {
+    has_python("numpy")
+}
+
+/// Whether python3 can import `modules` (comma-separated); says so if not.
+fn has_python(modules: &str) -> bool {
     let ok = Command::new("python3")
-        .args(["-c", "import numpy"])
+        .args(["-c", &format!("import {modules}")])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);
     if !ok {
-        eprintln!("SKIPPED ground truth: python3 with numpy not found");
+        eprintln!("SKIPPED ground truth: python3 with {modules} not found");
     }
     ok
 }
@@ -42,11 +47,21 @@ fn runnable() -> bool {
 /// Generates a block with `gen` arguments and scores each configuration;
 /// returns the evaluator's JSON.
 fn score(tag: &str, gen: &[&str], configs: &[(&str, &str)]) -> serde_json::Value {
+    score_with("gen_ground_truth.py", tag, gen, configs)
+}
+
+/// As [`score`], with the block built by `generator` (a script in `tools/`).
+fn score_with(
+    generator: &str,
+    tag: &str,
+    gen: &[&str],
+    configs: &[(&str, &str)],
+) -> serde_json::Value {
     let dir = tempdir(tag);
     let frame = dir.join("block.xyz");
     let tools = repo_root().join("tools");
     let out = Command::new("python3")
-        .arg(tools.join("gen_ground_truth.py"))
+        .arg(tools.join(generator))
         .arg(&frame)
         .args(gen)
         .output()
@@ -162,6 +177,7 @@ fn a_periodic_block_of_crowded_loops_is_counted_by_feature() {
             "3",
         ],
         &[
+            ("auto", ""),
             ("global", "--reference global"),
             ("global_ra", "--reference global --resolve-ambiguous"),
             ("periodic", "--reference periodic"),
@@ -171,11 +187,18 @@ fn a_periodic_block_of_crowded_loops_is_counted_by_feature() {
     );
     // Global (Wigner-Seitz) puts one Frenkel pair inside one interstitial
     // loop, where the crystal is displaced by nearly b/2 from the lattice;
-    // with --resolve-ambiguous (and periodic, which is that past the
-    // displacement gates), local and partial are exact.
+    // with --resolve-ambiguous (and periodic and auto, which resolve
+    // ambiguous atoms always), local and partial are exact.
     check(
         &v,
-        &["global", "global_ra", "periodic", "local", "partial"],
+        &[
+            "auto",
+            "global",
+            "global_ra",
+            "periodic",
+            "local",
+            "partial",
+        ],
         &[("global", "interstitial_loop", 1, 1)],
     );
 }
@@ -212,19 +235,19 @@ fn a_free_block_of_loops_voids_and_point_defects_is_counted_by_feature() {
             "3",
         ],
         &[
+            ("auto", ""),
             ("global", "--reference global"),
             ("local", "--reference local"),
             ("partial", "--reference local --local-merge partial"),
         ],
     );
+    // Global (pure Wigner-Seitz) puts 6 Frenkel pairs in interstitial
+    // loops, where the crystal sits nearly b/2 off the lattice; auto (which
+    // resolves ambiguous atoms), local and partial are exact.
     check(
         &v,
-        &["global", "local", "partial"],
-        &[
-            ("global", "interstitial_loop", 2, 2),
-            ("local", "vacancy_loop", 2, 2),
-            ("partial", "vacancy_loop", 1, 1),
-        ],
+        &["auto", "global", "local", "partial"],
+        &[("global", "interstitial_loop", 6, 6)],
     );
 }
 
@@ -268,12 +291,13 @@ fn an_fcc_block_of_crowded_loops_is_counted_by_feature() {
             "3",
         ],
         &[
+            ("auto", ""),
             ("global", "--reference global"),
             ("local", "--reference local"),
             ("partial", "--reference local --local-merge partial"),
         ],
     );
-    check(&v, &["global", "local", "partial"], &LIMITS_FCC);
+    check(&v, &["auto", "global", "local", "partial"], &LIMITS_FCC);
 }
 
 /// FCC faulted Frank loops (b = a/3<111>: one (111) layer inserted in its
@@ -321,6 +345,7 @@ fn fcc_frank_loops_are_counted_by_feature() {
             "2",
         ],
         &[
+            ("auto", ""),
             ("global", "--reference global"),
             ("patch", "--reference patch"),
             ("periodic", "--reference periodic"),
@@ -331,7 +356,7 @@ fn fcc_frank_loops_are_counted_by_feature() {
     // in one Frank vacancy loop's faulted layer.
     check(
         &v,
-        &["global", "patch", "periodic", "local"],
+        &["auto", "global", "patch", "periodic", "local"],
         &[("periodic", "vacancy_loop", 1, 1)],
     );
 }
@@ -386,17 +411,19 @@ fn an_hea_block_is_counted_by_feature_and_has_no_antisites() {
             "4",
         ],
         &[
+            ("auto", ""),
             ("global", "--reference global"),
             ("global_ra", "--reference global --resolve-ambiguous"),
             ("local", "--reference local"),
             ("antisites", "--antisites"),
         ],
     );
-    // Global (Wigner-Seitz) and auto (here global) put 10 Frenkel pairs in
-    // the interstitial loops; with --resolve-ambiguous, local: exact.
+    // Global (Wigner-Seitz) puts 10 Frenkel pairs in the interstitial
+    // loops; with --resolve-ambiguous (always on under auto), and local:
+    // exact.
     check(
         &v,
-        &["global", "global_ra", "local", "antisites"],
+        &["auto", "global", "global_ra", "local", "antisites"],
         &[
             ("global", "interstitial_loop", 10, 10),
             ("antisites", "interstitial_loop", 10, 10),
@@ -459,6 +486,7 @@ fn an_hcp_block_of_crowded_loops_is_counted_by_feature() {
             "3",
         ],
         &[
+            ("auto", ""),
             ("global", "--reference global"),
             ("global_ra", "--reference global --resolve-ambiguous"),
             ("patch_ra", "--reference patch --resolve-ambiguous"),
@@ -467,11 +495,12 @@ fn an_hcp_block_of_crowded_loops_is_counted_by_feature() {
             ("partial", "--reference local --local-merge partial"),
         ],
     );
-    // With --resolve-ambiguous (or periodic), global's 30 Frenkel pairs are
-    // gone.
+    // With --resolve-ambiguous (or periodic, or auto), global's 30 Frenkel
+    // pairs are gone.
     check(
         &v,
         &[
+            "auto",
             "global",
             "global_ra",
             "patch_ra",
@@ -483,19 +512,124 @@ fn an_hcp_block_of_crowded_loops_is_counted_by_feature() {
     );
 }
 
-/// FCC: global exact; local and partial 5 vacancies over in one vacancy loop.
+/// A free block bent 3° about y (design §16.3e): one lattice is a bond off
+/// at its ends (lattice drift 0.96 bonds), so `auto` counts it against a
+/// bent lattice fitted to it, and local against a lattice per defect. Both
+/// are exact.
+#[test]
+#[ignore = "expensive ground truth: run with --release --include-ignored"]
+fn a_bent_block_is_counted_by_feature_on_a_bent_lattice() {
+    if !runnable() {
+        return;
+    }
+    let v = score(
+        "bent",
+        &[
+            "--cells",
+            "60",
+            "--loops",
+            "8",
+            "--voids",
+            "3",
+            "--vacancies",
+            "20",
+            "--divacancies",
+            "6",
+            "--dumbbells",
+            "10",
+            "--close",
+            "12",
+            "--sigma",
+            "0.05",
+            "--seed",
+            "3",
+            "--bend",
+            "3",
+        ],
+        &[("auto", ""), ("local", "--reference local")],
+    );
+    check(&v, &["auto", "local"], &[]);
+    let log = v["scores"]["auto"]["stderr"].as_str().unwrap_or("");
+    assert!(log.contains("counted against a bent lattice"), "{log}");
+}
+
+/// A polycrystal (`tools/gen_poly_ground_truth.py`): 4 grains (an FCC
+/// layout of seeds in a 200 Å periodic box), each carved from its own block
+/// bent 2° and randomly rotated, with loops, voids and point defects inside.
+/// Segmented, `auto` counts every grain against a bent lattice and every
+/// feature inside a grain exactly; local is 3 interstitials short in one
+/// loop and puts 3 interstitials at no feature. Defects on the boundaries
+/// (the census's boundary class) have no truth and are not scored.
+#[test]
+#[ignore = "expensive ground truth: run with --release --include-ignored"]
+fn a_polycrystal_is_counted_by_feature_inside_its_grains() {
+    if !has_python("numpy, scipy") {
+        return;
+    }
+    let v = score_with(
+        "gen_poly_ground_truth.py",
+        "poly",
+        &[
+            "--layout",
+            "fcc",
+            "--box",
+            "200",
+            "--seed",
+            "4",
+            "--",
+            "--loops",
+            "8",
+            "--loop-radius",
+            "3",
+            "8",
+            "--voids",
+            "3",
+            "--vacancies",
+            "30",
+            "--divacancies",
+            "8",
+            "--dumbbells",
+            "15",
+            "--close",
+            "20",
+            "--gap",
+            "3",
+            "--bend",
+            "2",
+        ],
+        &[
+            ("auto", "--segment"),
+            ("local", "--segment --reference local"),
+        ],
+    );
+    check(&v, &["auto"], &[]);
+    let log = v["scores"]["auto"]["stderr"].as_str().unwrap_or("");
+    assert!(log.contains("counted against a bent lattice"), "{log}");
+    for kind in KINDS {
+        let (dv, di) = err(&v, "local", kind);
+        let (mv, mi) = if kind == "interstitial_loop" {
+            (0, 3)
+        } else {
+            (0, 0)
+        };
+        assert!(
+            dv <= mv && di <= mi,
+            "local {kind}: |dV| {dv} (limit {mv}), |dI| {di} (limit {mi})"
+        );
+    }
+    let (sv, si) = spurious(&v, "local");
+    assert!(sv == 0 && si <= 3, "local: spurious V {sv}, I {si}");
+}
+
+/// FCC: auto and global exact; local and partial 5 vacancies over in one
+/// vacancy loop.
 const LIMITS_FCC: [(&str, &str, i64, i64); 2] = [
     ("local", "vacancy_loop", 5, 0),
     ("partial", "vacancy_loop", 5, 0),
 ];
 /// HCP: global adds 30 Frenkel pairs inside the interstitial loops (the
-/// crystal displaced by nearly b/2); local and partial 2 vacancies short in
-/// one vacancy loop.
-const LIMITS_HCP: [(&str, &str, i64, i64); 3] = [
-    ("global", "interstitial_loop", 30, 30),
-    ("local", "vacancy_loop", 2, 0),
-    ("partial", "vacancy_loop", 2, 0),
-];
+/// crystal displaced by nearly b/2); every other configuration is exact.
+const LIMITS_HCP: [(&str, &str, i64, i64); 1] = [("global", "interstitial_loop", 30, 30)];
 
 const KINDS: [&str; 6] = [
     "interstitial_loop",
@@ -508,14 +642,14 @@ const KINDS: [&str; 6] = [
 
 /// Large loops crowded together (R 38-54 A, 3 A apart, point defects and
 /// voids 4-8 A from their rims; 3.5M atoms): their rims percolate into one
-/// cluster across the box, counted atom by atom, and each loop's own region
-/// has a shell its neighbours strain past one affine lattice (60-89 % of it
-/// on the fitted lattice). Such a shell is labelled by walking its bonds and
-/// counted on a smooth lattice fitted to the labels: the vacancy loops' error
-/// fell from 610 to 455 (one loop -219 -> -64). Loops whose shells another
-/// loop's rim crosses stay uncounted (design §16.8a). About 5 minutes in a
-/// release build, most of it generating the block; far longer in debug, where
-/// it skips.
+/// cluster across the box, and each loop's own region has a shell its
+/// neighbours strain past one affine lattice. The local census counts each
+/// loop's whole feature (its defect atoms linked within 2 bonds) as one
+/// region, grown until its shell is coherent and refitted from the grain's
+/// lattice when the chunk's is off (design §16.3d): exact, as is auto
+/// (global with ambiguous atoms resolved). About 5 minutes in a release
+/// build, most of it generating the block; far longer in debug, where it
+/// skips.
 #[test]
 #[ignore = "expensive (3.5M atoms): run with --release --include-ignored"]
 fn large_crowded_loops_are_counted_on_strained_shells() {
@@ -555,16 +689,9 @@ fn large_crowded_loops_are_counted_on_strained_shells() {
             "--seed",
             "3",
         ],
-        &[("local", "--reference local")],
+        &[("auto", ""), ("local", "--reference local")],
     );
-    check(
-        &v,
-        &["local"],
-        &[
-            ("local", "interstitial_loop", 0, 120),
-            ("local", "vacancy_loop", 450, 330),
-        ],
-    );
+    check(&v, &["auto", "local"], &[]);
 }
 
 /// Massively overlapping cascades (research data, not distributed;

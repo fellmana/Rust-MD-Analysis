@@ -2703,6 +2703,7 @@ fn defects_dict<'py>(
             }
         }),
     )?;
+    t.set_item("lattice_drift", floats(&|g| g.lattice_drift))?;
     t.set_item("n_atoms", ints(&|g| g.n_atoms as i64))?;
     t.set_item("n_crystalline", ints(&|g| g.n_crystalline as i64))?;
     t.set_item("structure", ints(&|g| g.structure as i64))?;

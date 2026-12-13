@@ -596,6 +596,51 @@ fn local_reference_counts_a_bent_crystal_no_single_lattice_fits() {
     assert_eq!(scalar(&out, "defects_balance_residual"), 0);
 }
 
+/// `auto` (design §16.3e): a crystal bent smoothly, with no periodic axis,
+/// drifts off its one lattice by more than 0.3 bonds and is counted against
+/// a bent lattice fitted to it; an unbent one is counted on its global
+/// lattice. The drift is reported per grain.
+#[test]
+fn auto_counts_a_smoothly_bent_crystal_against_a_bent_lattice() {
+    let a = 3.165;
+    let n = 24;
+    let skip = [(3, 8, 8, 0), (8, 8, 8, 1), (12, 5, 9, 0), (8, 12, 4, 1)];
+    let dir = tempdir("auto_bent");
+    for (deg, reference) in [(12.0f64, "bent"), (0.0, "global")] {
+        let kappa = deg.to_radians() / (n as f64 * a);
+        let input = dir.join(format!("bent{deg}.xyz"));
+        std::fs::write(&input, bent_block(n, a, kappa, &skip, &[])).unwrap();
+        let out_dir = dir.join(format!("out{deg}"));
+        let (out, err, ok) = rmda(&[
+            "defects",
+            input.to_str().unwrap(),
+            "--out",
+            out_dir.to_str().unwrap(),
+        ]);
+        assert!(ok, "{out}\n{err}");
+        assert_eq!(
+            err.contains("counted against a bent lattice"),
+            reference == "bent",
+            "{deg}°: {err}"
+        );
+        let t = std::fs::read_to_string(out_dir.join("grains.csv")).unwrap();
+        let mut rows = t.lines().map(|l| l.split(',').collect::<Vec<_>>());
+        let head = rows.next().unwrap();
+        let row = rows.next().unwrap();
+        let col = |k: &str| row[head.iter().position(|h| *h == k).unwrap()];
+        assert_eq!(col("reference"), reference, "{deg}°");
+        assert_eq!(col("status"), "measured", "{deg}°: {err}");
+        assert_eq!(col("vacancies"), "4", "{deg}°: {err}");
+        assert_eq!(col("interstitials"), "0", "{deg}°: {err}");
+        let drift: f64 = col("lattice_drift").parse().unwrap();
+        if reference == "bent" {
+            assert!(drift > 0.3, "{deg}°: drift {drift}");
+        } else {
+            assert!(drift < 0.1, "{deg}°: drift {drift}");
+        }
+    }
+}
+
 #[test]
 fn a_series_lays_defect_files_out_by_dirs_files_or_one_appended_file() {
     let dir = tempdir("layout");
@@ -966,7 +1011,7 @@ fn every_reference_counts_the_same_at_any_thread_count() {
         (
             "extended",
             [5.0, 2.0],
-            "2 clusters counted as regions (602 atoms), 0 defect atoms in extended defects",
+            "2 clusters counted as regions (604 atoms), 0 defect atoms in extended defects",
         ),
     ] {
         let (text, interstitials) = platelet_block(16, 5.0, 0.3, off);

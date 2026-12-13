@@ -199,9 +199,11 @@ pub fn frame_grains(
                 }
             })
             .collect();
-        obs.segmented(&seg, ids.len());
+        absorb_islands(&f.cell, &f.particles.positions, &mut grains, par)?;
+        let n_grains = grains.iter().copied().max().map_or(0, |m| (m + 1) as usize);
+        obs.segmented(&seg, n_grains);
         if let Some(t) = tracker {
-            let (st, ev) = t.update(&f.particles.ids, &grains, ids.len());
+            let (st, ev) = t.update(&f.particles.ids, &grains, n_grains);
             stable = Some(st);
             events = ev;
         }
@@ -213,6 +215,103 @@ pub fn frame_grains(
         events,
         segmentation,
     })
+}
+
+/// Grains this small or smaller, relative to the grain around them, can be
+/// an island of it (design §16.3e).
+const ISLAND_MAX_ATOMS: usize = 5000;
+const ISLAND_MAX_FRACTION: f64 = 0.02;
+
+/// Segmented grains wholly inside one other grain are defects of that
+/// grain, not grains: relabelled as it, and labels renumbered densely.
+///
+/// Segmentation makes a grain of any coherent patch of another structure or
+/// orientation of at least `--seg-min-size` atoms, and inside a grain that
+/// is a defect: the core of a large collapsed vacancy loop (122 FCC atoms in
+/// a bent BCC grain), a stacking-fault tetrahedron, a twin nucleus. Counted
+/// as its own grain, its sites are claimed away from the grain around it,
+/// and the defect's content is lost (that loop's 368 vacancies counted 72).
+/// A grain is an island when it is under [`ISLAND_MAX_ATOMS`] and
+/// [`ISLAND_MAX_FRACTION`] of the grain around it, and that grain is the
+/// only one within two bonds of its atoms (atoms of no grain between them
+/// are looked through).
+fn absorb_islands(
+    cell: &crate::cell::UnitCell,
+    positions: &[crate::cell::Coord3],
+    grains: &mut [i32],
+    par: &Par,
+) -> Result<()> {
+    let n_grains = grains.iter().copied().max().map_or(0, |m| (m + 1) as usize);
+    if n_grains < 2 {
+        return Ok(());
+    }
+    let mut size = vec![0usize; n_grains];
+    for &g in grains.iter() {
+        if g >= 0 {
+            size[g as usize] += 1;
+        }
+    }
+    let largest = size.iter().copied().max().unwrap_or(0);
+    let small: Vec<bool> = size
+        .iter()
+        .map(|&n| {
+            n > 0 && n <= ISLAND_MAX_ATOMS && (n as f64) < ISLAND_MAX_FRACTION * largest as f64
+        })
+        .collect();
+    if !small.iter().any(|&b| b) {
+        return Ok(());
+    }
+    let index = crate::neighbor::KnnIndex::build(cell, positions, par)?;
+    // Per small grain, the other grains its atoms see within ~2 bonds
+    // (30 nearest neighbours; atoms of no grain are looked through).
+    let mut seen: Vec<std::collections::BTreeSet<i32>> = vec![Default::default(); n_grains];
+    let mut scratch = crate::neighbor::KnnScratch::default();
+    let mut nb = Vec::new();
+    for (i, &g) in grains.iter().enumerate() {
+        if g < 0 || !small[g as usize] {
+            continue;
+        }
+        index.knn(i, positions[i], 30, &mut scratch, &mut nb);
+        for e in nb.iter() {
+            let h = grains[e.0 as usize];
+            if h >= 0 && h != g {
+                seen[g as usize].insert(h);
+            }
+        }
+    }
+    let mut map: Vec<i32> = (0..n_grains as i32).collect();
+    for g in 0..n_grains {
+        if !small[g] || seen[g].len() != 1 {
+            continue;
+        }
+        let host = *seen[g].iter().next().unwrap();
+        if small[host as usize]
+            || (size[g] as f64) >= ISLAND_MAX_FRACTION * size[host as usize] as f64
+        {
+            continue;
+        }
+        eprintln!(
+            "defects: segmented grain {g} ({} atoms) lies wholly inside grain {host}: counted \
+             as part of it",
+            size[g]
+        );
+        map[g] = host;
+    }
+    if map.iter().enumerate().all(|(g, &m)| m == g as i32) {
+        return Ok(());
+    }
+    // Renumber densely, in order.
+    let mut used: Vec<i32> = map.clone();
+    used.sort_unstable();
+    used.dedup();
+    for g in grains.iter_mut() {
+        if *g >= 0 {
+            *g = used
+                .binary_search(&map[*g as usize])
+                .map_or(-1, |k| k as i32);
+        }
+    }
+    Ok(())
 }
 
 /// One frame's grain label per atom, as [`analyse`] assigns them (PTM, then
@@ -442,4 +541,84 @@ pub fn analyse(
         ws_sites,
         antisites,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cell::{Coord3, Mat3, UnitCell};
+
+    /// A BCC block of `n`³ cells (a = 3.165 Å), periodic.
+    fn block(n: usize) -> (UnitCell, Vec<Coord3>) {
+        let a = 3.165;
+        let mut pos = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                for k in 0..n {
+                    for off in [0.0, 0.5] {
+                        pos.push([
+                            (i as f64 + off) * a,
+                            (j as f64 + off) * a,
+                            (k as f64 + off) * a,
+                        ]);
+                    }
+                }
+            }
+        }
+        let l = n as f64 * a;
+        let m = Mat3::from_rows([l, 0.0, 0.0], [0.0, l, 0.0], [0.0, 0.0, l]);
+        (UnitCell::from_matrix(m, [true; 3], [0.0; 3]), pos)
+    }
+
+    /// A small grain inside one other grain is relabelled as it; one on the
+    /// boundary of two grains, or one as large as its host, stays a grain.
+    #[test]
+    fn a_small_grain_wholly_inside_another_is_absorbed() {
+        let a = 3.165;
+        let (cell, pos) = block(16);
+        let inside = |p: &Coord3, lo: f64, hi: f64| p.iter().all(|&x| x >= lo * a && x < hi * a);
+        // Grain 0: x < 12 cells; grain 1: x >= 12 cells; grain 2: a 2-cell
+        // cube deep in grain 0; grain 3: a 2-cell cube on the 0|1 boundary.
+        let grains0: Vec<i32> = pos
+            .iter()
+            .map(|p| {
+                if inside(p, 4.0, 6.0) {
+                    2
+                } else if p[0] >= 11.0 * a
+                    && p[0] < 13.0 * a
+                    && p[1..].iter().all(|&x| x >= 8.0 * a && x < 10.0 * a)
+                {
+                    3
+                } else if p[0] >= 12.0 * a {
+                    1
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let mut grains = grains0.clone();
+        absorb_islands(&cell, &pos, &mut grains, &Par::default()).unwrap();
+        for (g0, g) in grains0.iter().zip(&grains) {
+            let want = match g0 {
+                0 | 2 => 0,
+                1 => 1,
+                _ => 2,
+            };
+            assert_eq!(*g, want, "grain {g0} relabelled {g}");
+        }
+    }
+
+    /// Two grains of comparable size are never merged, nor is a lone grain
+    /// touched.
+    #[test]
+    fn grains_of_comparable_size_are_kept() {
+        let (cell, pos) = block(8);
+        let half: Vec<i32> = pos.iter().map(|p| i32::from(p[0] >= 4.0 * 3.165)).collect();
+        let mut grains = half.clone();
+        absorb_islands(&cell, &pos, &mut grains, &Par::default()).unwrap();
+        assert_eq!(grains, half);
+        let mut one = vec![0; pos.len()];
+        absorb_islands(&cell, &pos, &mut one, &Par::default()).unwrap();
+        assert!(one.iter().all(|&g| g == 0));
+    }
 }

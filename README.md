@@ -86,12 +86,15 @@ wrong result.
 `rmda defects` fits a lattice per grain and counts vacancies and interstitials by nearest-site
 occupancy; every count satisfies `vacancies − interstitials = sites − atoms`. Grains come from
 regions (`--region 'z <= 500'`), an input column, or segmentation (`--segment`). The reference
-lattice is chosen per grain (`--reference`):
+lattice is chosen per grain (`--reference`); the default, `auto`, needs no prior knowledge of the
+system: it counts a periodic single crystal against one lattice for the box, a grain that keeps
+one lattice against it, a smoothly bent grain against a bent lattice fitted to it, and a grain cut
+by a stacking fault or damaged past these with a local lattice per defect.
 
 | frame | run |
 |---|---|
-| single crystal in a periodic box that kept its atoms (cascade simulations) | `--reference periodic`: one lattice for the box, which also sees defects stored as whole atomic planes |
-| polycrystal | `--segment` (`auto`: one lattice per grain, patches for bent grains, a local lattice per defect for grains damaged past both) |
+| single crystal, free or periodic, bent or not (cascade simulations included) | `rmda defects FRAME` (`auto`) |
+| polycrystal | `--segment` |
 | film on a substrate | `--region 'z <= Z' --region 'z > Z'` |
 | a defect-free reference frame exists | `--ws-reference REF` (OVITO's Wigner–Seitz) |
 

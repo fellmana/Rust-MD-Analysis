@@ -120,7 +120,7 @@ pub fn default_cutoff(r: &DefectsResult) -> Cutoff {
 }
 
 /// Union-find with path halving; roots are component minima.
-fn find(p: &mut [u32], mut x: u32) -> u32 {
+pub(super) fn find(p: &mut [u32], mut x: u32) -> u32 {
     while p[x as usize] != x {
         p[x as usize] = p[p[x as usize] as usize];
         x = p[x as usize];

@@ -111,9 +111,9 @@ pub type Neighbours<'a> = dyn Fn(usize, &mut Vec<(usize, Coord3)>) + Sync + 'a;
 const AMBIGUOUS: f64 = 0.3;
 
 /// Sites of the atoms whose nearest site is ambiguous, from their
-/// neighbours' (resolved outward from the unambiguous atoms): each neighbour
-/// on a site votes for the site its bond points to from there; most votes
-/// win, then the shorter bonds, then the lower key.
+/// neighbours': each neighbour on a site votes for the site its bond points
+/// to from there, and the atoms take their sites one at a time, most
+/// constrained first ([`resolve_ordered`]).
 fn resolve_ambiguous(
     lat: &dyn Reference,
     positions: &[Coord3],
@@ -143,7 +143,6 @@ fn resolve_ambiguous(
         .into_iter()
         .flatten()
         .collect();
-    let is_amb: std::collections::HashSet<usize> = amb.iter().copied().collect();
     let bonds: Vec<Vec<(usize, Coord3)>> = par.install(|| {
         use rayon::prelude::*;
         amb.par_iter()
@@ -154,66 +153,118 @@ fn resolve_ambiguous(
             })
             .collect()
     });
-    let mut resolved: HashMap<usize, Site> = HashMap::new();
-    let mut pending: Vec<usize> = (0..amb.len()).collect();
-    loop {
-        let votes: Vec<Option<Site>> = par.install(|| {
-            use rayon::prelude::*;
-            pending
-                .par_iter()
-                .map(|&a| {
-                    let mut tally: Vec<(Site, u32, f64)> = Vec::new();
-                    for &(j, bond) in &bonds[a] {
-                        let from = if !is_amb.contains(&j) {
-                            canonical(lat.nearest(positions[j]).0)
-                        } else if let Some(&s) = resolved.get(&j) {
-                            s
-                        } else {
-                            continue;
-                        };
-                        // `i`'s site seen from `j`'s: the bond runs from
-                        // `i` to `j` (x_j - x_i), so step back along it.
-                        let p = lat.position(from);
-                        let (s, _, d2) =
-                            lat.nearest([p[0] - bond[0], p[1] - bond[1], p[2] - bond[2]]);
-                        let s = canonical(s);
-                        match tally.iter_mut().find(|t| t.0 == s) {
-                            Some(t) => {
-                                t.1 += 1;
-                                t.2 += d2.sqrt();
-                            }
-                            None => tally.push((s, 1, d2.sqrt())),
-                        }
-                    }
-                    tally
-                        .into_iter()
-                        .min_by(|a, b| {
-                            b.1.cmp(&a.1)
-                                .then(a.2.total_cmp(&b.2))
-                                .then((a.0.n, a.0.k).cmp(&(b.0.n, b.0.k)))
-                        })
-                        .map(|t| t.0)
-                })
-                .collect()
-        });
-        let mut left = Vec::new();
-        let mut decided = Vec::new();
-        for (&a, v) in pending.iter().zip(votes) {
-            match v {
-                Some(s) => decided.push((amb[a], s)),
-                None => left.push(a),
+    resolve_ordered(lat, positions, &amb, &bonds, canonical)
+}
+
+/// [`resolve_ambiguous`]'s labelling, most constrained atom first.
+///
+/// Near a large loop a whole slab of crystal is displaced by about b/2
+/// from the lattice, every atom in it ambiguous. Resolved in rounds from
+/// every side at once, the labels continued from above the loop's plane and
+/// from below meet on a surface that folds through the slab: a row crossing
+/// it three times holds a vacancy and an interstitial more than the loop
+/// (spurious Frenkel pairs on a collapsed disc, 400 on a crowded 3.5M-atom
+/// block). Here one atom at a time takes its site, the one whose labelled
+/// neighbours agree most (then disagree least, then whose bonds fit best):
+/// each side's front grows through its own half of the slab, where the
+/// neighbours behind it agree, and the two meet once, on the plane, where
+/// the votes split.
+fn resolve_ordered(
+    lat: &dyn Reference,
+    positions: &[Coord3],
+    amb: &[usize],
+    bonds: &[Vec<(usize, Coord3)>],
+    canonical: &(dyn Fn(Site) -> Site + Sync),
+) -> HashMap<usize, Site> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let slot: HashMap<usize, usize> = amb.iter().enumerate().map(|(a, &i)| (i, a)).collect();
+    // Ambiguous atoms that list each one as a neighbour.
+    let mut rev: Vec<Vec<u32>> = vec![Vec::new(); amb.len()];
+    for (a, b) in bonds.iter().enumerate() {
+        for &(j, _) in b {
+            if let Some(&s) = slot.get(&j) {
+                rev[s].push(a as u32);
             }
         }
-        if decided.is_empty() {
-            break;
-        }
-        resolved.extend(decided);
-        if left.is_empty() {
-            break;
-        }
-        pending = left;
     }
-    resolved
+    let mut label: Vec<Option<Site>> = vec![None; amb.len()];
+    // The best site for `a` from its labelled neighbours, with its priority
+    // (smaller first): fewer agreeing votes last, then more dissent, then the
+    // worse bond fit, then by site and position (no file order).
+    type Prio = (u32, u32, u64, [i32; 3], u8, [u64; 3]);
+    let best = |a: usize, label: &[Option<Site>]| -> Option<(Prio, Site)> {
+        let mut tally: Vec<(Site, u32, f64)> = Vec::new();
+        let mut total = 0u32;
+        for &(j, bond) in &bonds[a] {
+            let from = match slot.get(&j) {
+                None => canonical(lat.nearest(positions[j]).0),
+                Some(&s) => match label[s] {
+                    Some(s) => s,
+                    None => continue,
+                },
+            };
+            let p = lat.position(from);
+            let (s, _, d2) = lat.nearest([p[0] - bond[0], p[1] - bond[1], p[2] - bond[2]]);
+            let s = canonical(s);
+            total += 1;
+            match tally.iter_mut().find(|t| t.0 == s) {
+                Some(t) => {
+                    t.1 += 1;
+                    t.2 += d2.sqrt();
+                }
+                None => tally.push((s, 1, d2.sqrt())),
+            }
+        }
+        let t = tally.into_iter().min_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then(a.2.total_cmp(&b.2))
+                .then((a.0.n, a.0.k).cmp(&(b.0.n, b.0.k)))
+        })?;
+        let x = positions[amb[a]];
+        let fit = (t.2 / t.1 as f64).max(0.0);
+        Some((
+            (
+                u32::MAX - t.1,
+                total - t.1,
+                fit.to_bits(),
+                t.0.n,
+                t.0.k,
+                x.map(|v| v.to_bits()),
+            ),
+            t.0,
+        ))
+    };
+    let mut heap: BinaryHeap<Reverse<(Prio, u32, u32)>> = BinaryHeap::new();
+    let mut stamp: Vec<u32> = vec![0; amb.len()];
+    for a in 0..amb.len() {
+        if let Some((p, _)) = best(a, &label) {
+            heap.push(Reverse((p, a as u32, 0)));
+        }
+    }
+    while let Some(Reverse((_, a, st))) = heap.pop() {
+        let a = a as usize;
+        if label[a].is_some() || st != stamp[a] {
+            continue;
+        }
+        let Some((_, site)) = best(a, &label) else {
+            continue;
+        };
+        label[a] = Some(site);
+        for &b in &rev[a] {
+            let b = b as usize;
+            if label[b].is_none() {
+                if let Some((p, _)) = best(b, &label) {
+                    stamp[b] += 1;
+                    heap.push(Reverse((p, b as u32, stamp[b])));
+                }
+            }
+        }
+    }
+    amb.iter()
+        .zip(label)
+        .filter_map(|(&i, l)| l.map(|s| (i, s)))
+        .collect()
 }
 
 /// One grain's census.

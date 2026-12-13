@@ -29,29 +29,41 @@ import numpy as np
 BOND = 3.165 * 3**0.5 / 2
 
 
-def read_positions(path: Path) -> np.ndarray:
+def read_columns(path: Path, want: str, width: int = 1) -> np.ndarray:
+    """Column `want` (`width` wide) of an extended XYZ file, as floats; an
+    empty array when the file has no atoms or no such column."""
     lines = path.read_text().splitlines()
-    if not lines:
-        return np.zeros((0, 3))
+    if not lines or int(lines[0]) == 0:
+        return np.zeros((0, width))
     n = int(lines[0])
-    head = lines[1]
-    props = head.split("Properties=")[1].split()[0].split(":")
+    props = lines[1].split("Properties=")[1].split()[0].split(":")
     col, at = None, 0
-    for name, _, width in zip(props[0::3], props[1::3], props[2::3]):
-        if name == "pos":
+    for name, _, w in zip(props[0::3], props[1::3], props[2::3]):
+        if name == want:
             col = at
             break
-        at += int(width)
+        at += int(w)
+    if col is None:
+        return np.zeros((0, width))
     rows = [l.split() for l in lines[2 : 2 + n]]
-    return np.array([[float(r[col + k]) for k in range(3)] for r in rows]).reshape(-1, 3)
+    return np.array([[float(r[col + k]) for k in range(width)] for r in rows]).reshape(-1, width)
 
 
-def assign(points: np.ndarray, centres: np.ndarray, radii: np.ndarray, bond: float = BOND) -> np.ndarray:
+def read_positions(path: Path) -> np.ndarray:
+    return read_columns(path, "pos", 3)
+
+
+def assign(points: np.ndarray, centres: np.ndarray, radii: np.ndarray, bond: float = BOND,
+           box: np.ndarray | None = None) -> np.ndarray:
     """Feature index of each point (nearest feature whose sphere, grown by
-    1.5 bonds, holds it), -1 when none does."""
-    if len(points) == 0:
-        return np.zeros(0, dtype=int)
-    d = np.linalg.norm(points[:, None, :] - centres[None, :, :], axis=2) - (radii + 1.5 * bond)[None, :]
+    1.5 bonds, holds it), -1 when none does. With `box`, distances are
+    minimum-image in that periodic orthogonal box."""
+    if len(points) == 0 or len(centres) == 0:
+        return np.full(len(points), -1, dtype=int)
+    dv = points[:, None, :] - centres[None, :, :]
+    if box is not None:
+        dv -= box * np.round(dv / box)
+    d = np.linalg.norm(dv, axis=2) - (radii + 1.5 * bond)[None, :]
     best = np.argmin(d, axis=1)
     return np.where(d[np.arange(len(points)), best] <= 0.0, best, -1)
 
@@ -63,10 +75,23 @@ def score(truth: dict, ddir: Path) -> dict:
     v = read_positions(ddir / "vacancies.xyz")
     i = read_positions(ddir / "interstitials.xyz")
     bond = truth.get("nn", BOND)
-    av, ai = assign(v, centres, radii, bond), assign(i, centres, radii, bond)
+    box = np.array(truth["lengths"]) if truth.get("periodic") and truth.get("poly") else None
+    av, ai = assign(v, centres, radii, bond, box), assign(i, centres, radii, bond, box)
+    # Polycrystals (gen_poly_ground_truth.py): features cut by a grain
+    # boundary are `excluded` (their content is not known), and spurious
+    # defects are split by the census's boundary class.
+    excluded = np.array([bool(f.get("excluded")) for f in feats] + [False])
+    vb = read_columns(ddir / "vacancies.xyz", "boundary")[:, 0] if len(v) else np.zeros(0)
+    ib = read_columns(ddir / "interstitials.xyz", "boundary")[:, 0] if len(i) else np.zeros(0)
+    if len(vb) != len(v):
+        vb = np.zeros(len(v))
+    if len(ib) != len(i):
+        ib = np.zeros(len(i))
     by_kind: dict[str, dict] = {}
     exact = 0
     for k, f in enumerate(feats):
+        if f.get("excluded"):
+            continue
         fv, fi = int((av == k).sum()), int((ai == k).sum())
         e = by_kind.setdefault(f["kind"], {"n": 0, "exact": 0, "dV": 0, "dI": 0, "absV": 0, "absI": 0,
                                            "V": 0, "I": 0})
@@ -82,8 +107,10 @@ def score(truth: dict, ddir: Path) -> dict:
         exact += ok
     return {
         "V": len(v), "I": len(i),
-        "spurious_V": int((av < 0).sum()), "spurious_I": int((ai < 0).sum()),
-        "features_exact": exact, "features": len(feats), "by_kind": by_kind,
+        "spurious_V": int(((av < 0) & (vb == 0)).sum()), "spurious_I": int(((ai < 0) & (ib == 0)).sum()),
+        "spurious_gb_V": int(((av < 0) & (vb != 0)).sum()), "spurious_gb_I": int(((ai < 0) & (ib != 0)).sum()),
+        "excluded_V": int(excluded[av].sum()), "excluded_I": int(excluded[ai].sum()),
+        "features_exact": exact, "features": int((~excluded[:-1]).sum()), "by_kind": by_kind,
     }
 
 
@@ -121,6 +148,9 @@ def main(argv=None) -> int:
         print(f"\n{name}: V={s['V']} ({s['V'] - tv:+d}) I={s['I']} ({s['I'] - ti:+d}) "
               f"spurious V={s['spurious_V']} I={s['spurious_I']}  features exact "
               f"{s['features_exact']}/{s['features']}  measured {s['grains_measured']}  {wall:.1f} s")
+        if truth.get("poly"):
+            print(f"  grain boundaries: V={s['spurious_gb_V']} I={s['spurious_gb_I']} (boundary class, "
+                  f"no feature); near excluded features: V={s['excluded_V']} I={s['excluded_I']}")
         for k, e in sorted(s["by_kind"].items()):
             print(f"  {k:18s} n={e['n']:3d} exact={e['exact']:3d}  V {e['V']:5d} {e['dV']:+5d} "
                   f"(|{e['absV']}|)  I {e['I']:5d} {e['dI']:+5d} (|{e['absI']}|)")
