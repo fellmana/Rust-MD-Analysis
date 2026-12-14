@@ -1557,6 +1557,22 @@ The local census counts it without a lattice for the grain:
    - a Wigner–Seitz census of every atom within `R` + 1 bond, against one
      lattice fitted to the lattice atoms between `R` + 1 and `R` + 3 bonds;
    - only if at least 90 % of that shell is on the fitted lattice;
+   - if its shell reaches the grain boundary or another grain, only if it
+     counts no vacancy or interstitial **beyond `R`** (its farthest defect
+     atom) in perfect crystal: off the boundary, with grain atoms within 1.2
+     bonds and all of them on the lattice (a point defect puts its
+     neighbours off it; a void's empty sites have none). What a region adds
+     to the atom-by-atom count lies within the rim of the defect it holds (a
+     loop's plane, inside its rim). Content past the rim in perfect crystal
+     is a neighbouring loop's plane the sphere cuts, which the merge below
+     settles, or the cut of a dislocation the sphere holds, which grows with
+     the sphere. Inside the grain such a line fails the shell fit (no affine
+     lattice fits a circuit round it); one ending on the grain boundary
+     leaves through the part of the shell that is not the grain's, with no
+     circuit round it, and the shell passes as coherent. Such a cluster is
+     counted atom by atom. (Refusing on the content alone, whatever the
+     shell, lost a void whose sphere cut a neighbouring loop's plane: 66 of
+     its vacancies on the 200 Å polycrystal ground truth.)
    - regions that would share an atom merge transitively, up to 30 bonds and 6
      rounds;
    - a cluster whose union with the regions it meets is no region (too large,

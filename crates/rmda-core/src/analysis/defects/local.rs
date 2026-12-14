@@ -2358,6 +2358,11 @@ struct RegionOut {
     /// band and is reckoned from its volume).
     band_sites: usize,
     band_atoms: usize,
+    /// Vacancies and interstitials it counts beyond its sphere's radius (its
+    /// farthest defect atom) in perfect crystal: off the grain boundary,
+    /// grain atoms near them, all on the lattice. A region holding any whose
+    /// shell reaches the boundary or another grain is refused (see `region`).
+    edge_hidden: usize,
 }
 
 type Key = ([i32; 3], u8);
@@ -3503,6 +3508,24 @@ fn region(
         open,
         band_sites,
         band_atoms,
+        edge_hidden: 0,
+    };
+    let mut near: Vec<Nbr> = Vec::new();
+    let reach = 1.2 * nn;
+    let mut hidden = |p: Coord3, boundary: bool| -> bool {
+        if boundary || sp.inside(p, p[0] * p[0] + p[1] * p[1] + p[2] * p[2], 0.0) {
+            return false;
+        }
+        // Perfect crystal round it: off the grain boundary, grain atoms
+        // within reach, every one on the lattice. A site with no atom near it
+        // is inside a cavity, which a void's region rightly counts; one on
+        // the boundary is the boundary's.
+        inp.index.within_point(abs(p), reach, &mut near);
+        let mut grain = near
+            .iter()
+            .filter(|e| inp.grain_of[e.0 as usize] == inp.grain)
+            .peekable();
+        grain.peek().is_some() && grain.all(|e| (inp.lattice_atom)(e.0 as usize))
     };
     let mut by = Vec::new();
     for &(s, p) in &sites {
@@ -3519,6 +3542,8 @@ fn region(
             c.interstitials += v.len() as u64 - 1;
             if let [(j, _)] = v {
                 out.singles.push((*j, abs(p)));
+            } else if hidden(p, b) {
+                out.edge_hidden += v.len() - 1;
             }
             by.clear();
             by.extend_from_slice(v);
@@ -3542,9 +3567,54 @@ fn region(
             };
             c.sites += 1;
             c.vacancies += 1;
+            if hidden(p, b) {
+                out.edge_hidden += 1;
+            }
             out.vacancies.push((inp.cell.wrap(a), b));
         }
     }
     out.atoms.sort_unstable();
+    // A region counts what its defect atoms cannot show: inside a loop the
+    // plane it stores is perfect crystal locally, but it lies within the
+    // loop's rim, so within the sphere. Past the farthest defect atom, a
+    // vacancy or interstitial in perfect crystal (off the grain boundary,
+    // every grain atom next to it on the lattice: a point defect makes its
+    // neighbours off the lattice, a void's empty sites have no atom next to
+    // them) belongs to a defect the sphere does not bound: a neighbouring
+    // loop's plane the sphere cuts, which the merge settles, or the cut of a
+    // dislocation the sphere holds, whose content grows with the sphere. A
+    // dislocation inside the grain shows in the shell (no affine lattice
+    // fits a circuit round it). One ending on the grain boundary leaves
+    // through the part of the shell that is not the grain's, with no circuit
+    // round it, so the shell passes as coherent: a region whose shell
+    // reaches the boundary or another grain and that holds such content is
+    // no region, and its cluster is counted atom by atom.
+    if out.edge_hidden > 0 {
+        let mut foreign = 0usize;
+        let mut nbx: Vec<Nbr> = Vec::new();
+        for (c, r) in sp.balls_abs() {
+            inp.index.within_point(c, r + SHELL_OUT * nn, &mut nbx);
+            for e in &nbx {
+                let j = e.0 as usize;
+                if inp.grain_of[j] == inp.grain && !inp.boundary[j] {
+                    continue;
+                }
+                // Relative to the region's centre: in its shell band, not
+                // inside another of its balls.
+                let q = [
+                    c[0] + e.1[0] - sp.c[0],
+                    c[1] + e.1[1] - sp.c[1],
+                    c[2] + e.1[2] - sp.c[2],
+                ];
+                let d2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
+                if !sp.inside(q, d2, SHELL_IN * nn) {
+                    foreign += 1;
+                }
+            }
+        }
+        if foreign > 0 {
+            return Err("hidden content at its edge");
+        }
+    }
     Ok(out)
 }
