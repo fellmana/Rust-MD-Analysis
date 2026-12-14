@@ -1643,9 +1643,13 @@ fn place(
             let mut l = cell.x2lamda_pre(positions[i as usize], &inv_t);
             for d in 0..3 {
                 if cell.pbc[d] && !spanned[d] {
+                    // From the fractional part alone: an atom outside the box
+                    // (dumps hold atoms a little past its bounds between
+                    // reneighbourings) is placed as its image in the box is,
+                    // not a box length away.
                     let f = l[d] - l[d].floor();
                     let c = cut[d] - cut[d].floor();
-                    l[d] = l[d].floor() + f + if f < c { 1.0 } else { 0.0 };
+                    l[d] = f + if f < c { 1.0 } else { 0.0 };
                 }
             }
             cell.lamda2x(l)
@@ -2289,6 +2293,37 @@ mod tests {
 
         let c = loop_candidates(&[([-1, 0, 0], [-4.5, -1.5, 2.5])]);
         assert_eq!(c[0], vec![([4.5, 1.5, -2.5], 1)]);
+    }
+
+    #[test]
+    fn a_slab_is_placed_in_one_window_with_atoms_past_the_box() {
+        // A slab across the periodic z boundary, cut in the empty middle:
+        // atoms a little past either box face sit with their images in the
+        // box, in [cut, cut + 1), not a box length away.
+        let cell = UnitCell::orthorhombic(10.0, 10.0, 100.0);
+        let positions = [
+            [1.0, 1.0, -0.4],
+            [1.0, 1.0, 0.3],
+            [1.0, 1.0, 20.0],
+            [1.0, 1.0, 80.0],
+            [1.0, 1.0, 99.8],
+            [1.0, 1.0, 100.3],
+        ];
+        let atoms: Vec<u32> = (0..positions.len() as u32).collect();
+        let z: Vec<f64> = place(
+            &cell,
+            &positions,
+            &atoms,
+            [true, true, false],
+            [0.0, 0.0, 0.5],
+        )
+        .iter()
+        .map(|p| p[2])
+        .collect();
+        let want = [99.6, 100.3, 120.0, 80.0, 99.8, 100.3];
+        for (a, b) in z.iter().zip(want) {
+            assert!((a - b).abs() < 1e-9, "{z:?}");
+        }
     }
 
     #[test]
