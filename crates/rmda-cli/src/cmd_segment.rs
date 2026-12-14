@@ -53,6 +53,15 @@ pub fn print_summary(s: &Segmentation) {
     println!("segment_grains: {}", s.grains.len());
     println!("segment_crystallites: {}", s.n_crystallites);
     println!("segment_crystallites_split: {}", s.split_crystallites);
+    if s.split_crystallites > 0 && s.regrow == rmda_core::analysis::grain_seg::Regrow::Flood {
+        eprintln!(
+            "segment: warning: {} crystallite(s) held more than one orientation and were cut, \
+             then grown back breadth first; a low-angle boundary may be misplaced \
+             (--regrow orientation, or --seg-regrow orientation with defects, places it \
+             where the lattice turns)",
+            s.split_crystallites
+        );
+    }
     println!("segment_atoms_assigned: {assigned}");
     println!("segment_atoms_unassigned: {}", s.grain.len() - assigned);
     println!("segment_atoms_adopted: {}", s.adopted);
@@ -137,6 +146,7 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
     let load_frame = || ctx.load_frame();
     let Cmd::Segment {
         mode,
+        regrow,
         ptm_order: ptm_order_arg,
         threshold,
         core_angle,
@@ -166,6 +176,7 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
                 stacking_faults: *stacking_faults == StackingFaults::Merge,
                 adopt: !*no_adopt,
                 dhcp_faults: *dhcp_merge_faults,
+                regrow: regrow.to_regrow(),
             },
             rmsd_cutoff: *rmsd_cutoff,
             table: table.clone(),

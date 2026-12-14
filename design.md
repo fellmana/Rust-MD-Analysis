@@ -1091,6 +1091,25 @@ scale to 10⁸ atoms, and it stays close to OVITO's semantics.
    is. Interior crystallites keep 2°; a bridge is cut at the angle its gradient needs; pieces within the
    threshold of each other join again in step 3. The count is `segment_crystallites_split`.
 
+   **Regrowth order** (`SegConfig::regrow`, `--regrow`, `--seg-regrow`). The breadth-first regrowth
+   (`Regrow::Flood`, the default) decides which piece an atom joins by which front reaches it first;
+   orientation only gates the bonds (θ_core). A low-angle boundary spreads its turn over its
+   dislocation network, so every bond across it passes θ_core and the boundary lands where the fronts
+   meet. Where one side is distorted next to the boundary (a dislocation network's strain), the probe
+   finds no piece there and that side's seeds start back from it: the fronts meet inside that grain.
+   `Regrow::Orientation` grows best match first instead: a min-heap on the disorientation between an
+   atom's orientation averaged over its first shell (per-atom PTM noise is about 1°, a low-angle step a
+   few degrees) and the bordering piece's seed mean, ties by atom then piece, so the result does not
+   depend on the thread count. Both cross the same bonds and keep every piece connected.
+   No orientation criterion tells a boundary from a turn of the lattice inside a grain as large: a
+   dislocation pair d apart turns the lattice between its lines by about b/d (1.4° for b = 2.5 Å and
+   d = 100 Å), and atoms
+   there can go to a grain a few degrees away. `flood` stays the default so that results calibrated on
+   it (the 128M W polycrystal against OVITO) do not move; a split under `flood` prints a warning. Test:
+   `tests/grain_seg_low_angle.rs` (two BCC slabs 3.5° apart in twist, 0.6° orientation noise, a ±1.5°
+   distorted layer 25 Å deep on one side, `threshold` 2°: `flood` puts 12 % of that grain in the
+   other, `orientation` none; thread invariance).
+
    A first version kept the probe's own fragmentation (regrew the crystallite at θ_core/2ⁿ and kept
    whatever came out) and flagged crystallites by `min_size`. On the 128M frame it gave 1916 grains for
    32: every whole grain has a bent edge past threshold/2, so all were regrown down to 0.25°, which

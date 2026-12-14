@@ -268,6 +268,28 @@ pub(crate) enum SegModeArg {
     Auto,
 }
 
+/// `--regrow` of `rmda segment`, `--seg-regrow` of `rmda defects --segment`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum RegrowArg {
+    /// Breadth first from every seed piece: an atom joins the piece that
+    /// reaches it first. Places a low-angle boundary where the growth fronts
+    /// meet, not where the lattice turns.
+    Flood,
+    /// Best orientation match first: an atom joins the bordering piece whose
+    /// mean orientation is nearest its own (averaged over its first shell).
+    /// Places the boundary where the lattice turns.
+    Orientation,
+}
+
+impl RegrowArg {
+    pub(crate) fn to_regrow(self) -> rmda_core::analysis::grain_seg::Regrow {
+        match self {
+            RegrowArg::Flood => rmda_core::analysis::grain_seg::Regrow::Flood,
+            RegrowArg::Orientation => rmda_core::analysis::grain_seg::Regrow::Orientation,
+        }
+    }
+}
+
 /// One `rmda ptm --outputs` name ([`rmda_core::analysis::ptm::output`]).
 pub(crate) fn parse_ptm_output(s: &str) -> std::result::Result<u32, String> {
     rmda_core::analysis::ptm::output::from_name(s)
@@ -830,6 +852,11 @@ pub(crate) enum Cmd {
         /// Segmentation: merge algorithm (see `rmda segment --mode`).
         #[arg(long, value_enum, default_value_t = SegModeArg::Crystallite)]
         seg_mode: SegModeArg,
+        /// Segmentation: how a crystallite cut by the split step is grown back
+        /// (see `rmda segment --regrow`). Use `orientation` for low-angle
+        /// boundaries.
+        #[arg(long, value_enum, default_value_t = RegrowArg::Flood)]
+        seg_regrow: RegrowArg,
         /// PTM neighbour order: `distance`, or `voronoi` as OVITO. Default:
         /// `voronoi` with `--segment --seg-mode auto`, else `distance`.
         #[arg(long, value_enum)]
@@ -846,6 +873,12 @@ pub(crate) enum Cmd {
         /// automatic graph clustering, for OVITO parity).
         #[arg(long, value_enum, default_value_t = SegModeArg::Crystallite)]
         mode: SegModeArg,
+        /// How a crystallite that holds more than one orientation, cut by the
+        /// split step, is grown back from its pieces: `flood` (breadth first,
+        /// the default) or `orientation` (best orientation match first, which
+        /// places a low-angle boundary where the lattice turns).
+        #[arg(long, value_enum, default_value_t = RegrowArg::Flood)]
+        regrow: RegrowArg,
         /// PTM neighbour order: `distance`, or `voronoi` as OVITO. Default:
         /// `voronoi` with `--mode auto`, else `distance`.
         #[arg(long, value_enum)]

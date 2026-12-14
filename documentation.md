@@ -703,7 +703,24 @@ acceptable misorientations cannot bridge two real grains:
    is cut without shattering a thermally noisy lattice into fragments. With
    fewer pieces the crystallite is left as it is, so a bent grain stays whole.
    Crystallites that span no boundary keep the full angle.
-   `segment_crystallites_split` counts the crystallites cut. On the 128M-atom
+   `segment_crystallites_split` counts the crystallites cut.
+   **`--regrow flood|orientation`** (`--seg-regrow` with `rmda defects`) sets
+   how the pieces grow back. `flood` (the default) grows them breadth first:
+   an atom joins the piece whose front reaches it first, and orientation only
+   decides which bonds can be crossed. Across a low-angle boundary every bond
+   is below the core angle, so the boundary lands where the fronts meet. When
+   the lattice beside the boundary is distorted on one side, that side's
+   pieces start back from it and the boundary lands inside that grain.
+   `orientation` grows best match first: an atom bordering a piece joins the
+   one whose mean orientation its own (averaged over its first shell) is
+   nearest, so the boundary lands where the lattice turns. Use it for
+   low-angle boundaries, with `--threshold` below their misorientation. A run
+   that cuts a crystallite under `flood` prints a warning.
+   Orientation cannot tell a boundary from a local turn of the lattice as
+   large: where dislocations inside a grain turn it by a sizeable fraction of
+   the boundary's misorientation (a dislocation pair d apart by about b/d),
+   atoms there can go to the other grain. When the boundaries are known,
+   `--region` or `--grain-column` is exact. On the 128M-atom
    W polycrystal (32 grains) a fixed 2° gave 24 grains, five of them two to
    five real grains 9–27° apart; 0.5° everywhere gave OVITO's 32, with
    matching sizes.
@@ -1377,7 +1394,9 @@ within 1.5 bonds of a vacancy.)
 
 `--segment` then splits each of those (each region, or the whole frame) by the
 grain segmentation (§2.8), with `--seg-threshold` (default 5°), `--seg-min-size`
-(default 100) and `--seg-stacking-faults merge|separate` (default `merge`);
+(default 100), `--seg-stacking-faults merge|separate` (default `merge`) and
+`--seg-regrow flood|orientation` (default `flood`; `orientation` for
+low-angle boundaries, §2.8);
 `--seg-mode auto` uses OVITO's algorithm instead (§2.8), and `--ptm-order
 distance|voronoi` picks PTM's neighbour order (default `voronoi` with
 `--seg-mode auto`, else `distance`):
@@ -1531,6 +1550,7 @@ layers become three grains and are each counted.
 | `--grain-column <name>` | grain labels from an input column |
 | `--segment` | split the regions (or the frame) into segmented grains |
 | `--seg-threshold <deg>`, `--seg-min-size <n>`, `--seg-stacking-faults merge\|separate` | segmentation settings, as `rmda segment`'s `--threshold`, `--min-size`, `--stacking-faults`; defaults 5, 100, `merge` |
+| `--seg-regrow flood\|orientation` | how a crystallite cut by the split step grows back, as `rmda segment --regrow`; default `flood`, `orientation` places a low-angle boundary where the lattice turns (§2.8) |
 | `--seg-mode crystallite\|auto` | segmentation algorithm, as `rmda segment --mode`; default `crystallite`, `auto` is OVITO's (§2.8) |
 | `--ptm-order distance\|voronoi` | PTM neighbour order; default `voronoi` with `--segment --seg-mode auto`, else `distance` |
 | `--dhcp` | recognise double HCP as its own structure (§3.6) |

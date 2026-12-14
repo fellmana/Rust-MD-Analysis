@@ -1144,6 +1144,13 @@ pub(crate) fn settings_signature(a: &DefectsArgs) -> String {
         Some(w) => format!(" ws_reference={:?} ws_affine={}", w.path, w.affine.label()),
         None => String::new(),
     } + if a.antisites { " antisites=true" } else { "" }
+        // Only when on, so a default run's signature is unchanged.
+        + match &a.segment {
+            Some(s) if s.regrow == rmda_core::analysis::grain_seg::Regrow::Orientation => {
+                " seg_regrow=orientation"
+            }
+            _ => "",
+        }
 }
 
 fn print_summary(out: &FrameOutput) {
@@ -1711,6 +1718,7 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
         seg_min_size,
         seg_stacking_faults,
         seg_mode,
+        seg_regrow,
         ptm_order: ptm_order_arg,
         reference,
         patch_size,
@@ -1810,6 +1818,7 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
             threshold: *seg_threshold,
             min_size: *seg_min_size,
             stacking_faults: *seg_stacking_faults == StackingFaults::Merge,
+            regrow: seg_regrow.to_regrow(),
             ..Default::default()
         }),
         cluster_cutoff: *cluster_cutoff,

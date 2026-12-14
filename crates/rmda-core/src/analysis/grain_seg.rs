@@ -54,6 +54,24 @@ pub enum SegMode {
     Auto,
 }
 
+/// How a crystallite cut by the split step (see `segment`, step 1) is grown
+/// back from its seed pieces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Regrow {
+    /// Breadth first from every seed piece at once: an atom joins the piece
+    /// whose front reaches it first. Orientation decides only which bonds can
+    /// be crossed (the core angle), not which piece an atom joins, so where a
+    /// boundary's rotation is spread over many bonds (a low-angle boundary)
+    /// it lands where the fronts meet.
+    #[default]
+    Flood,
+    /// Best match first: an atom bordering a piece joins the one whose mean
+    /// orientation its own, averaged with its first shell, is nearest, in
+    /// increasing order of that disorientation. The boundary lands where the
+    /// lattice turns.
+    Orientation,
+}
+
 /// Settings.
 #[derive(Debug, Clone)]
 pub struct SegConfig {
@@ -83,6 +101,8 @@ pub struct SegConfig {
     /// a single fault where the split grains are exact), so `rmda defects`
     /// never sets it.
     pub dhcp_faults: bool,
+    /// How a split crystallite is grown back from its pieces.
+    pub regrow: Regrow,
 }
 
 impl Default for SegConfig {
@@ -96,6 +116,7 @@ impl Default for SegConfig {
             adopt: true,
             stacking_faults: true,
             dhcp_faults: false,
+            regrow: Regrow::Flood,
         }
     }
 }
@@ -133,6 +154,8 @@ pub struct Segmentation {
     /// Crystallites cut into pieces because they spanned more than half the
     /// merge threshold (counted once per round).
     pub split_crystallites: usize,
+    /// How the split crystallites were grown back (`Flood` when none was).
+    pub regrow: Regrow,
     /// Atoms that took a grain in the adoption pass.
     pub adopted: usize,
     /// `SegMode::Auto`: the automatic merge threshold, `ln` of the node pair
@@ -490,11 +513,10 @@ pub fn segment(
             continue; // nothing to cut at this angle; try a finer one
         }
         split += n_acc;
-        // Grow the seed pieces back over their crystallite, breadth first,
-        // the frontier in atom order, so the result is deterministic.
+        // Grow the seed pieces back over their crystallite (see `Regrow`).
         let mut root: Vec<u32> = (0..n as u32).collect();
         let mut owner = vec![u32::MAX; n];
-        let mut frontier: Vec<u32> = Vec::new();
+        let mut seeds: Vec<u32> = Vec::new();
         for i in 0..n {
             if crystalline(i) {
                 let c = cid[i] as usize;
@@ -502,35 +524,115 @@ pub fn segment(
                     root[i] = roots[c];
                 } else if size[&piece[i]] >= SPLIT_ATOMS {
                     owner[i] = piece[i];
-                    frontier.push(i as u32);
+                    seeds.push(i as u32);
                 }
             }
         }
+        // A bond the regrowth may cross: inside the crystallite, one
+        // structure, below the core angle.
+        let crosses = |i: usize, j: usize, qi: &[f64; 4]| {
+            crystalline(j)
+                && cid[j] == cid[i]
+                && structure_of(j) == structure_of(i)
+                && orient::disorientation(qi, &q(j), &groups[&structure_of(i)]) < cfg.core_angle
+        };
         let mut ks = KnnScratch::default();
         let mut nb = Vec::new();
-        while !frontier.is_empty() {
-            let mut next = Vec::new();
-            for &i in &frontier {
-                let i = i as usize;
-                let st = structure_of(i);
-                let g = &groups[&st];
-                let qi = q(i);
-                index.knn(i, positions[i], shell(st), &mut ks, &mut nb);
-                for &(j, _, _) in nb.iter() {
-                    let j = j as usize;
-                    if owner[j] == u32::MAX
-                        && crystalline(j)
-                        && cid[j] == cid[i]
-                        && structure_of(j) == st
-                        && orient::disorientation(&qi, &q(j), g) < cfg.core_angle
-                    {
-                        owner[j] = owner[i];
-                        next.push(j as u32);
+        match cfg.regrow {
+            Regrow::Flood => {
+                // Breadth first, the frontier in atom order, so the result is
+                // deterministic.
+                let mut frontier = seeds;
+                while !frontier.is_empty() {
+                    let mut next = Vec::new();
+                    for &i in &frontier {
+                        let i = i as usize;
+                        let qi = q(i);
+                        index.knn(i, positions[i], shell(structure_of(i)), &mut ks, &mut nb);
+                        for &(j, _, _) in nb.iter() {
+                            let j = j as usize;
+                            if owner[j] == u32::MAX && crosses(i, j, &qi) {
+                                owner[j] = owner[i];
+                                next.push(j as u32);
+                            }
+                        }
                     }
+                    next.sort_unstable();
+                    frontier = next;
                 }
             }
-            next.sort_unstable();
-            frontier = next;
+            Regrow::Orientation => {
+                // Each piece's mean orientation, from its seed atoms.
+                let mut acc: HashMap<u32, MeanAcc> = HashMap::new();
+                for &i in &seeds {
+                    let i = i as usize;
+                    acc.entry(owner[i])
+                        .or_insert_with(|| MeanAcc::new(q(owner[i] as usize)))
+                        .add(&q(i), 1.0, &groups[&structure_of(i)]);
+                }
+                let pmean: HashMap<u32, [f64; 4]> =
+                    acc.iter().map(|(&k, a)| (k, a.mean())).collect();
+                // An atom's orientation averaged with its first shell (PTM's
+                // per-atom noise is about 1°, a low-angle boundary's step a
+                // few degrees), computed once per atom.
+                let mut smooth: HashMap<u32, [f64; 4]> = HashMap::new();
+                let mut ks2 = KnnScratch::default();
+                let mut nb2 = Vec::new();
+                let mut smoothed = |j: usize| -> [f64; 4] {
+                    *smooth.entry(j as u32).or_insert_with(|| {
+                        let st = structure_of(j);
+                        let g = &groups[&st];
+                        let mut m = MeanAcc::new(q(j));
+                        m.add(&q(j), 1.0, g);
+                        index.knn(j, positions[j], shell(st), &mut ks2, &mut nb2);
+                        for &(k, _, _) in nb2.iter() {
+                            let k = k as usize;
+                            if crystalline(k) && structure_of(k) == st {
+                                m.add(&q(k), 1.0, g);
+                            }
+                        }
+                        m.mean()
+                    })
+                };
+                // Min-heap on (disorientation, atom, piece): a non-negative
+                // f64's bits order as the value, and the atom and piece break
+                // ties, so the result does not depend on the thread count.
+                let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(u64, u32, u32)>> =
+                    std::collections::BinaryHeap::new();
+                let mut push_from = |i: usize,
+                                     owner: &[u32],
+                                     heap: &mut std::collections::BinaryHeap<
+                    std::cmp::Reverse<(u64, u32, u32)>,
+                >| {
+                    let qi = q(i);
+                    let p = owner[i];
+                    index.knn(i, positions[i], shell(structure_of(i)), &mut ks, &mut nb);
+                    let near: Vec<usize> = nb
+                        .iter()
+                        .map(|&(j, _, _)| j as usize)
+                        .filter(|&j| owner[j] == u32::MAX && crosses(i, j, &qi))
+                        .collect();
+                    for j in near {
+                        let d = orient::disorientation(
+                            &smoothed(j),
+                            &pmean[&p],
+                            &groups[&structure_of(j)],
+                        );
+                        heap.push(std::cmp::Reverse((d.max(0.0).to_bits(), j as u32, p)));
+                    }
+                };
+                for &i in &seeds {
+                    push_from(i as usize, &owner, &mut heap);
+                }
+                while let Some(std::cmp::Reverse((_, j, p))) = heap.pop() {
+                    let j = j as usize;
+                    if owner[j] != u32::MAX {
+                        continue;
+                    }
+                    owner[j] = p;
+                    push_from(j, &owner, &mut heap);
+                }
+            }
         }
         for i in 0..n {
             if crystalline(i) && accepted[cid[i] as usize] && owner[i] != u32::MAX {
@@ -752,6 +854,7 @@ pub fn segment(
         par,
     );
     out.split_crystallites = split;
+    out.regrow = cfg.regrow;
     Ok(out)
 }
 
@@ -924,6 +1027,7 @@ fn finish(
         pairs,
         n_crystallites,
         split_crystallites: 0,
+        regrow: Regrow::Flood,
         adopted,
         merge_threshold,
     }
