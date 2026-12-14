@@ -1747,3 +1747,148 @@ fn every_reference_counts_exactly_in_a_rhombohedral_cell() {
         }
     }
 }
+
+/// A periodic BCC block of `n`×`n`×`nz` cells (a = 3.165 Å, cube axes)
+/// holding an edge dislocation pair: lines along z at y = `y1` and `y2`
+/// cells, Burgers vector a[100], and between them one atom missing from every
+/// column along x whose y lies in the strip, at the cut x = n/2 - 1/4 +
+/// `tilt` (y - `y1`) cells (between atom planes). The gap is closed by the
+/// Volterra field of the pair repeated along x: `u_x = b/2π` times the angle
+/// the cut subtends, summed over its images. Rows through the strip are
+/// stretched by b/L along x, the rest are not. A tilt of 2 puts the empty
+/// sites of neighbouring columns a cell apart along x; untilted, they form a
+/// flat platelet, which a census reads as open space. Returns the text and
+/// the atoms the strip lacks.
+fn edge_dipole(n: usize, nz: usize, y1: f64, y2: f64, tilt: f64) -> (String, usize) {
+    let a = 3.165;
+    let lx = n as f64 * a;
+    let (ya, yb) = (y1 * a, y2 * a);
+    let xa = (n as f64 / 2.0 - 0.25) * a;
+    let xb = xa + tilt * (yb - ya);
+    let cut = |y: f64| xa + tilt * (y - ya);
+    // The angle the cut, shifted by `s` along x, subtends at (x, y).
+    let angle = |x: f64, y: f64, s: f64| {
+        let (u, v) = ([xa + s - x, ya - y], [xb + s - x, yb - y]);
+        (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1])
+    };
+    let images = 2000i64;
+    let field = |x: f64, y: f64| -> f64 {
+        let s: f64 = (-images..=images).map(|m| angle(x, y, m as f64 * lx)).sum();
+        a * s / std::f64::consts::TAU
+    };
+    let mut lacks = 0;
+    let mut rows = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            for k in 0..nz {
+                for off in [0.0, 0.5] {
+                    let p = [
+                        (i as f64 + off) * a,
+                        (j as f64 + off) * a,
+                        (k as f64 + off) * a,
+                    ];
+                    let dx = (p[0] - cut(p[1]) + a / 2.0).rem_euclid(lx);
+                    if p[1] > ya && p[1] < yb && dx < a {
+                        lacks += 1;
+                        continue;
+                    }
+                    let x = (p[0] + field(p[0], p[1])).rem_euclid(lx);
+                    rows.push(format!("W {x} {} {}", p[1], p[2]));
+                }
+            }
+        }
+    }
+    let (ly, lz) = (n as f64 * a, nz as f64 * a);
+    let text = format!(
+        "{}\nLattice=\"{lx} 0 0 0 {ly} 0 0 0 {lz}\" pbc=\"T T T\" Properties=species:S:1:pos:R:3\n{}\n",
+        rows.len(),
+        rows.join("\n")
+    );
+    (text, lacks)
+}
+
+/// Every vacancy and interstitial of a run, grain interiors and boundary
+/// zones together.
+fn totals(out: &str) -> (i64, i64) {
+    (
+        scalar(out, "defects_vacancies") + scalar(out, "defects_boundary_vacancies"),
+        scalar(out, "defects_interstitials") + scalar(out, "defects_boundary_interstitials"),
+    )
+}
+
+#[test]
+fn a_dislocation_pair_ending_on_grain_boundaries_counts_its_strip() {
+    // Two grains, each a slab the pair threads from one boundary to the
+    // other: neither is the whole box, so no atom balance decides the
+    // lattice. The strip is the smaller side: the pair is a vacancy dipole,
+    // and the atoms the strip lacks are its vacancies.
+    let dir = tempdir("dipole");
+    let (n, nz) = (30, 16);
+    // 27 columns per cell layer lie in the strip (y = 8.5 ... 21.5 cells).
+    let (text, lacks) = edge_dipole(n, nz, 8.25, 21.75, 2.0);
+    assert_eq!(lacks, 27 * nz);
+    // Not every vacancy is counted. An empty site on either layer next to a
+    // boundary has half its first shell in the other grain and is in neither
+    // grain's domain (the regions meet at two planes: 2 of each column's 16).
+    // And this unrelaxed field stretches the rows through the strip exactly
+    // uniformly, so the census puts their empty sites in one sheet, part of
+    // which its domain rule reads as open space (3 of the 27 rows here).
+    // Snapped to the other side, the strip's content would read as
+    // interstitials instead.
+    let input = dir.join("dipole.xyz");
+    std::fs::write(&input, text).unwrap();
+    let mid = format!("z <= {}", nz as f64 / 2.0 * 3.165);
+    let hi = format!("z > {}", nz as f64 / 2.0 * 3.165);
+    let (out, err, ok) = rmda(&[
+        "defects",
+        input.to_str().unwrap(),
+        "--region",
+        &mid,
+        "--region",
+        &hi,
+    ]);
+    assert!(ok, "{out}\n{err}");
+    let tag = format!("{out}\n{err}");
+    assert_eq!(scalar(&out, "defects_grains_measured"), 2, "{tag}");
+    assert!(
+        err.contains("nearest the grain's unstrained lattice"),
+        "{tag}"
+    );
+    let (v, i) = totals(&out);
+    assert_eq!(i, 0, "{tag}");
+    assert!(
+        v <= lacks as i64 && 4 * v >= 3 * lacks as i64,
+        "{v} of {lacks}\n{tag}"
+    );
+}
+
+#[test]
+fn a_dislocation_pair_wider_than_half_the_box_counts_the_other_side() {
+    // The same pair with its strip past half the box: the smaller side is
+    // now the rest of it, which holds one atom per column more than the
+    // strip's lattice gives it. Counted the short way round, as the pair
+    // would close by climbing, that is an interstitial dipole: one
+    // interstitial per column outside the strip.
+    let dir = tempdir("widedipole");
+    let (n, nz) = (30, 16);
+    // 39 of the 60 columns per cell layer lie in the strip, 21 outside it.
+    let (text, lacks) = edge_dipole(n, nz, 5.25, 24.75, 0.0);
+    assert_eq!(lacks, 39 * nz);
+    let outside = 21 * nz;
+    let input = dir.join("widedipole.xyz");
+    std::fs::write(&input, text).unwrap();
+    let mid = format!("z <= {}", nz as f64 / 2.0 * 3.165);
+    let hi = format!("z > {}", nz as f64 / 2.0 * 3.165);
+    let (out, err, ok) = rmda(&[
+        "defects",
+        input.to_str().unwrap(),
+        "--region",
+        &mid,
+        "--region",
+        &hi,
+    ]);
+    assert!(ok, "{out}\n{err}");
+    let tag = format!("{out}\n{err}");
+    assert_eq!(scalar(&out, "defects_grains_measured"), 2, "{tag}");
+    assert_eq!(totals(&out), (0, outside as i64), "{tag}");
+}

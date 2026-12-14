@@ -539,3 +539,89 @@ fn patch_seams_create_no_defects() {
     let one = analyse_with(cell, &pos, &vec![0; pos.len()], 1, &cfg);
     assert_eq!(one.result.grains[0].interior, g.interior);
 }
+
+/// A periodic BCC block of `n`×`n`×`nz` cells (cube axes) threaded along z
+/// by an edge dislocation pair, Burgers vector a[100], lines at y = `y1` and
+/// `y2` cells: one atom missing from every column along x through the strip
+/// between them, at a cut tilted 2 cells along x per cell along y (so the
+/// empty sites of neighbouring columns are a cell apart), the gap closed by
+/// the pair's Volterra field repeated along x. Returns the positions, the
+/// box and the atoms the strip lacks.
+fn edge_dipole_block(n: usize, nz: usize, y1: f64, y2: f64) -> (Vec<Coord3>, [f64; 3], usize) {
+    let a = 3.165;
+    let (sites, l) = block(structure::BCC, a, [n, n, nz]);
+    let (ya, yb) = (y1 * a, y2 * a);
+    let xa = (n as f64 / 2.0 - 0.25) * a;
+    let xb = xa + 2.0 * (yb - ya);
+    let angle = |x: f64, y: f64, s: f64| {
+        let (u, v) = ([xa + s - x, ya - y], [xb + s - x, yb - y]);
+        (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1])
+    };
+    let mut lacks = 0;
+    let mut pos = Vec::new();
+    for p in sites {
+        let dx = (p[0] - (xa + 2.0 * (p[1] - ya)) + a / 2.0).rem_euclid(l[0]);
+        if p[1] > ya && p[1] < yb && dx < a {
+            lacks += 1;
+            continue;
+        }
+        let s: f64 = (-2000i64..=2000)
+            .map(|m| angle(p[0], p[1], m as f64 * l[0]))
+            .sum();
+        let x = (p[0] + a * s / std::f64::consts::TAU).rem_euclid(l[0]);
+        pos.push([x, p[1], p[2]]);
+    }
+    (pos, l, lacks)
+}
+
+/// Each half of the block a grain the pair threads from boundary to
+/// boundary. The snapped lattice matches the larger side only, so the
+/// uniform strain against it is the pair's and does not count as drift:
+/// with the drift limit below it, but above the bend, the grain is still
+/// counted on one lattice, its strip as vacancies.
+#[test]
+fn a_threaded_grain_is_not_refused_for_its_pairs_uniform_strain() {
+    let (mut pos, l, lacks) = edge_dipole_block(30, 16, 8.25, 21.75);
+    assert_eq!(lacks, 27 * 16);
+    jitter(&mut pos, 0.02, 5);
+    let cell = UnitCell::orthorhombic(l[0], l[1], l[2]);
+    let grain_of: Vec<i32> = pos.iter().map(|p| i32::from(p[2] > l[2] / 2.0)).collect();
+    let free = analyse_with(
+        cell,
+        &pos,
+        &grain_of,
+        4,
+        &DefectsConfig {
+            patch_size: Some(15.0),
+            ..Default::default()
+        },
+    );
+    let drift = free.result.grains[0].lattice_drift;
+    assert!(drift > 0.2, "{drift}\n{}", report(&free));
+    let r = analyse_with(
+        cell,
+        &pos,
+        &grain_of,
+        4,
+        &DefectsConfig {
+            patch_size: Some(15.0),
+            max_lattice_drift: 0.6 * drift,
+            ..Default::default()
+        },
+    );
+    for g in &r.result.grains {
+        assert_eq!(g.reference, "global", "{}", report(&r));
+        assert_eq!(g.status, Status::Measured, "{}", report(&r));
+        assert_eq!(
+            g.interior.interstitials + g.boundary.interstitials,
+            0,
+            "{}",
+            report(&r)
+        );
+        assert!(
+            g.interior.vacancies + g.boundary.vacancies > 0,
+            "{}",
+            report(&r)
+        );
+    }
+}

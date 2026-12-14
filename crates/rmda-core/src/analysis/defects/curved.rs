@@ -100,6 +100,7 @@ mod tests {
             e0: [[0.0; 3]; 3],
             g,
             drift: 0.0,
+            bend: 0.0,
             residual: 0.0,
         };
         let far = field.u([150.0, 0.0, 0.0]);

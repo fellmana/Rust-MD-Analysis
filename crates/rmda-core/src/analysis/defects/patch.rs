@@ -485,6 +485,10 @@ pub struct Deformation {
     /// voxels, in first-neighbour distances: how far one lattice is from
     /// describing the grain.
     pub drift: f64,
+    /// As `drift`, of the bend alone (the `G` term, unsymmetrised): what is
+    /// left when the uniform strain and rotation against the snapped lattice
+    /// are expected, as in a grain a dislocation pair threads.
+    pub bend: f64,
     /// Largest displacement, in first-neighbour distances, of the next order
     /// (a quadratic `F` fitted beside the linear one): how far the bent
     /// lattice [`super::curved::CurvedLattice`] built on this field is from
@@ -674,19 +678,20 @@ pub fn deformation(
         }
     }
     let bond = global.nn();
-    let (mut drift, mut residual) = (0f64, 0f64);
+    let (mut drift, mut bend, mut residual) = (0f64, 0f64, 0f64);
     let pairs = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
     for (x, _, _) in &w {
         let r = rel(x);
         // Drift: the linear field's displacement (unsymmetrised G, so that
         // incompatible bending counts too).
         let mut u = [0.0; 3];
+        let mut ub = [0.0; 3];
         let mut uh = [0.0; 3];
         for a in 0..3 {
             for b in 0..3 {
                 u[a] += e0[a][b] * r[b];
                 for k in 0..3 {
-                    u[a] += 0.5 * lin_coef[a][b][1 + k] * r[b] * r[k];
+                    ub[a] += 0.5 * lin_coef[a][b][1 + k] * r[b] * r[k];
                 }
                 // The quadratic term of F, integrated along r: (1/3) h r r r.
                 if let Some(qc) = &quad_coef {
@@ -696,7 +701,11 @@ pub fn deformation(
                 }
             }
         }
+        for a in 0..3 {
+            u[a] += ub[a];
+        }
         drift = drift.max((u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt() / bond);
+        bend = bend.max((ub[0] * ub[0] + ub[1] * ub[1] + ub[2] * ub[2]).sqrt() / bond);
         residual = residual.max((uh[0] * uh[0] + uh[1] * uh[1] + uh[2] * uh[2]).sqrt() / bond);
     }
     if quad_coef.is_none() {
@@ -707,6 +716,7 @@ pub fn deformation(
         e0,
         g,
         drift,
+        bend,
         residual,
     })
 }

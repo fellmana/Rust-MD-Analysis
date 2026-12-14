@@ -860,7 +860,13 @@ frame beforehand:
    counts the grain; past it, a grain that bends smoothly is counted against
    a **bent lattice** (`ref=bent`: one lattice following the fitted bend, so
    loops and voids are counted as in a straight crystal), and anything else
-   against patches, then locally.
+   against patches, then locally. A grain that is not the whole box and is
+   threaded by a dislocation pair (its lines ending on the grain's
+   boundaries; the walks round the box disagree, as stderr notes) is snapped
+   to the translation nearest its own unstrained lattice, not the majority's,
+   so the strip between the lines is the smaller side and its missing or
+   extra plane is counted as vacancies or interstitials; the pair's uniform
+   strain then does not count as drift, only a bend does.
 
 Every reference auto uses resolves ambiguous atoms (as `--resolve-ambiguous`).
 The displacement gates (rms, off-lattice) are not applied under auto: they

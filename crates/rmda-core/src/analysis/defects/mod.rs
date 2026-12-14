@@ -1126,6 +1126,9 @@ fn one_grain(
     // Whether the walk cut the grain open at a self-seam: only then do its
     // own atoms across the seam count as another grain's.
     let mut cut_open = false;
+    // A grain that is not the whole box whose loops round the box disagree:
+    // a dislocation pair threads it (see [`nearest_translation`]).
+    let mut threaded = false;
     // Lattice translations of the box vectors the walk closed loops along.
     let mut translations = [None; 3];
     let mut unconserved_sites = None;
@@ -1229,9 +1232,20 @@ fn one_grain(
                     );
                 }
             } else if !split.is_empty() {
+                // A grain that is not the whole box: no atom balance to go
+                // by, so the translation nearest the grain's own lattice
+                // (see [`nearest_translation`]), not the majority's.
+                threaded = true;
+                let unstrained = box_cells(cell, &lat.t);
+                for d in 0..3 {
+                    if cands[d].len() > 1 && spans[d] {
+                        translations[d] = nearest_translation(&cands[d], &unstrained[d]);
+                    }
+                }
                 eprintln!(
                     "defects: grain {g}: loops round the box along {split} disagree by a \
-                     lattice vector (a dislocation); snapping to the translation most give"
+                     lattice vector (a dislocation); snapping to the translation nearest \
+                     the grain's unstrained lattice"
                 );
             }
             (local, spans)
@@ -1419,7 +1433,13 @@ fn one_grain(
             par,
         ) {
             rep.lattice_drift = d.drift;
-            drifts = d.drift > cfg.max_lattice_drift;
+            // A threaded grain's snapped lattice matches one side of the
+            // pair's strip only: the uniform strain and rotation between them
+            // (up to half a Burgers vector across the box, the translation
+            // being the nearest) are the pair's, not a wrong snap. Its bend
+            // still drifts.
+            let drift = if threaded { d.bend } else { d.drift };
+            drifts = drift > cfg.max_lattice_drift;
             // A grain that bends smoothly, spanning no periodic axis (a
             // quadratic field is not periodic): one index space bent along
             // with it counts it as one lattice counts a straight grain.
@@ -2142,6 +2162,41 @@ fn with_box_candidates(
 /// from (atoms are not created or lost in a periodic box). Returns the
 /// translations and their lattice's sites minus `n_atoms`; `None` where any
 /// axis has no candidate.
+/// Of an axis's candidate translations (cell counts, with votes), the one
+/// nearest `unstrained` (the box vector in the grain's unsnapped lattice);
+/// votes break ties to 0.01 cell. For a grain that is not the whole box,
+/// where no atom balance decides.
+///
+/// Loops on the two sides of a dislocation pair whose lines end on the
+/// grain's boundaries differ by its Burgers vector: those through the strip
+/// between the lines cross its missing (or extra) plane. A row of a
+/// periodic crystal cannot hold that plane's absence locally, so each side
+/// is strained uniformly along the row and the unsnapped lattice, fitted to
+/// the bonds, lies between the two counts, weighted by the atoms on each
+/// side. The nearest count is the larger side's: the strip is then the
+/// smaller side, the cut the pair would close by climbing towards each
+/// other, and its content is counted as vacancies or interstitials. The
+/// majority of loops need not be the larger side: loops are walked through
+/// coherent lattice atoms only, which damage or a disordered core thins out
+/// unevenly.
+fn nearest_translation(cands: &[(Coord3, usize)], unstrained: &Coord3) -> Option<Coord3> {
+    if unstrained.iter().any(|x| !x.is_finite()) {
+        return cands.first().map(|c| c.0);
+    }
+    let dist = |c: &Coord3| {
+        ((0..3)
+            .map(|k| (c[k] - unstrained[k]).powi(2))
+            .sum::<f64>()
+            .sqrt()
+            * 100.0)
+            .round()
+    };
+    cands
+        .iter()
+        .min_by(|a, b| dist(&a.0).total_cmp(&dist(&b.0)).then(b.1.cmp(&a.1)))
+        .map(|c| c.0)
+}
+
 fn conserving_translations(
     cands: &[Vec<(Coord3, usize)>; 3],
     unstrained: &[Coord3; 3],
@@ -2234,6 +2289,26 @@ mod tests {
 
         let c = loop_candidates(&[([-1, 0, 0], [-4.5, -1.5, 2.5])]);
         assert_eq!(c[0], vec![([4.5, 1.5, -2.5], 1)]);
+    }
+
+    #[test]
+    fn a_threaded_grain_snaps_to_the_translation_nearest_its_own_lattice() {
+        // Loops through a dislocation pair's strip count a Burgers vector
+        // more than the rest. The bonds put the grain's lattice 40 % of the
+        // way from the larger side's count to the strip's: the larger side's
+        // count, though most loops (walked through coherent atoms only) give
+        // the other.
+        let larger = [30.0, -32.0, -30.0];
+        let strip = [29.5, -31.5, -29.5];
+        let cands = vec![(strip, 9000), (larger, 6000)];
+        let unstrained = [29.8, -31.8, -29.8];
+        assert_eq!(nearest_translation(&cands, &unstrained), Some(larger));
+        // Equally near: the votes decide.
+        let half = [29.75, -31.75, -29.75];
+        assert_eq!(nearest_translation(&cands, &half), Some(strip));
+        // No unstrained lattice to go by: the majority.
+        let none = [f64::NAN; 3];
+        assert_eq!(nearest_translation(&cands, &none), Some(strip));
     }
 
     #[test]

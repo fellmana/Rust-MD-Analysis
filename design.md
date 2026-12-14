@@ -1702,6 +1702,21 @@ counted locally, which cannot see planes stored across a periodic box. `auto` no
    averages out (cascade frames 0.02–0.22); a bend or a lattice snapped to the wrong translation
    drifts coherently (250 Å block bent 1°: 0.47, 2°: 0.92). Drift ≤ 0.3 bond: the global census,
    ambiguous atoms resolved, no displacement gates.
+   **Threaded grains.** A grain that is not the whole box whose bond walks round the box along a
+   spanned axis disagree by a lattice vector holds a dislocation pair whose lines end on its
+   boundaries; the walks through the strip between the lines cross its missing (or extra) plane. No
+   atom balance decides the translation there, and the majority of walks is not the larger side
+   (walks go through coherent lattice atoms only, which damage or a disordered core thins out
+   unevenly). A periodic row cannot hold the plane's absence locally, so each side is strained
+   uniformly along it and the unsnapped lattice lies between the two counts, weighted by the atoms on
+   each side: the translation nearest it (`nearest_translation`, votes breaking ties) is the larger
+   side's. The strip is then the smaller side, the cut the pair would close by climbing towards each
+   other, and its content counts as vacancies (or interstitials) — as a collapsed loop's disc does.
+   The uniform strain and rotation between the sides, up to half a Burgers vector across the box,
+   are the pair's and not a wrong snap: such a grain is gated on its bend alone (the `G` term of
+   the drift, `Deformation::bend`). Where the plane's absence is spread over whole rows the census
+   puts their empty sites close together, and its domain rule can read part of that sheet as open
+   space: the count is then low, never of the other sign.
 4. **Bent lattice** (`defects/curved.rs`). Past 0.3, a grain that spans no periodic axis and whose
    next order is small (a quadratic `F` fitted beside the linear one moves atoms ≤ 0.3 bond more)
    is counted against sites `X + u(X)`, `X` the global lattice's sites: one index space bent with
