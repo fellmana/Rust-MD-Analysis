@@ -1458,10 +1458,10 @@ fn one_grain(
     // grain's own local lattices (a bend, an uneven strain, a wrong snap);
     // otherwise patches, then (in the caller) the local census.
     let mut drifts = false;
-    let mut bent = None;
+    let mut bent: Option<Box<dyn lattice::Reference>> = None;
     if auto {
         let _t = crate::prof::StageTimer::start("defects.grain.drift");
-        if let Some(d) = patch::deformation(
+        let voxels = patch::voxel_fits(
             lat,
             cell,
             &local,
@@ -1469,14 +1469,27 @@ fn one_grain(
             &source,
             patch_size,
             par,
-        ) {
-            rep.lattice_drift = d.drift;
+        );
+        if let Some(d) = patch::deformation_from(lat, &voxels) {
+            // A grain that wraps round the box along an axis bends so that
+            // its lattice comes back: a quadratic field reads such a bend as
+            // nearly none, a periodic one does not. Not for a whole box
+            // whose lattice does not hold its atoms (no lattice counts it).
+            let periodic = if fitted.snapped.iter().any(|&s| s) && rep.unconserved_sites.is_none() {
+                curved::PeriodicField::fit(&voxels, cell, fitted.snapped, rep.bond)
+            } else {
+                None
+            };
             // A threaded grain's snapped lattice matches one side of the
             // pair's strip only: the uniform strain and rotation between them
             // (up to half a Burgers vector across the box, the translation
             // being the nearest) are the pair's, not a wrong snap. Its bend
             // still drifts.
-            let drift = if threaded { d.bend } else { d.drift };
+            let mut drift = if threaded { d.bend } else { d.drift };
+            if let Some(p) = &periodic {
+                drift = drift.max(p.drift);
+            }
+            rep.lattice_drift = d.drift.max(drift);
             drifts = drift > cfg.max_lattice_drift;
             // A grain that bends smoothly, spanning no periodic axis (a
             // quadratic field is not periodic): one index space bent along
@@ -1487,14 +1500,34 @@ fn one_grain(
                      bent lattice (residual {:.2})",
                     d.drift, d.residual
                 );
-                bent = Some(curved::CurvedLattice::new(lat.clone(), d));
+                bent = Some(Box::new(curved::CurvedLattice::new(lat.clone(), d)));
+            } else if let (true, Some(p)) = (drifts, periodic) {
+                let pd = p.drift;
+                let mut b = curved::CurvedLattice::new(lat.clone(), p);
+                let stride = (crystalline_local.len() / 20_000).max(1);
+                let sample: Vec<Coord3> = crystalline_local
+                    .iter()
+                    .step_by(stride)
+                    .map(|&k| local[k as usize])
+                    .collect();
+                b.fit_origin(&sample);
+                let off_b = misfit(&b, &local, crystalline_local, patch_size, rep.bond);
+                if off_b.1 <= MAX_BENT_MISFIT {
+                    eprintln!(
+                        "defects: grain {g}: bends and wraps round the box (lattice drift \
+                         {pd:.2} bonds); counted against a lattice bent periodically \
+                         (misfit {:.2})",
+                        off_b.1
+                    );
+                    bent = Some(Box::new(b));
+                }
             }
         }
     }
     if let Some(b) = &bent {
         let b_c = {
             let _t = crate::prof::StageTimer::start("defects.grain.census");
-            run_census(b)?
+            run_census(b.as_ref())?
         };
         rep.reference = "bent";
         record(&mut rep, &b_c);
@@ -1823,6 +1856,53 @@ impl Bonds {
 /// closed on, the number of seam atoms and each axis's candidate loop
 /// translations ([`loop_candidates`]).
 type Unwrapped = (Vec<Coord3>, [bool; 3], usize, [Vec<(Coord3, usize)>; 3]);
+
+/// A periodically bent lattice ([`curved::PeriodicField`]) is used when the
+/// mean offset of its voxels' lattice atoms from its sites ([`misfit`]) is
+/// at most this, in first-neighbour distances. A dislocation pair's own
+/// field moves the voxels round its lines by up to half a bond, and its
+/// share of uniform strain the snapped lattice leaves out by up to half a
+/// Burgers vector across the box: one lattice counting such a grain exactly
+/// reads 0.13-0.14.
+const MAX_BENT_MISFIT: f64 = 0.15;
+
+/// How far `r`'s sites are from the crystal, voxel by voxel: the mean
+/// offset of a voxel's lattice atoms from their nearest sites, in
+/// first-neighbour distances. Damage moves atoms at random and averages out
+/// in a voxel; a reference that does not follow the crystal moves them all
+/// alike. Returns the largest and the atom-weighted mean over voxels of
+/// `size` with 30 or more sampled atoms (at most two million sampled).
+fn misfit(
+    r: &dyn lattice::Reference,
+    positions: &[Coord3],
+    lattice_atoms: &[u32],
+    size: f64,
+    bond: f64,
+) -> (f64, f64) {
+    let stride = (lattice_atoms.len() / 2_000_000).max(1);
+    let mut vox: std::collections::BTreeMap<[i64; 3], (Coord3, usize)> = Default::default();
+    for &k in lattice_atoms.iter().step_by(stride) {
+        let p = positions[k as usize];
+        let (_, d, _) = r.nearest(p);
+        let key = p.map(|v| (v / size).floor() as i64);
+        let e = vox.entry(key).or_insert(([0.0; 3], 0));
+        for (s, v) in e.0.iter_mut().zip(d) {
+            *s += v;
+        }
+        e.1 += 1;
+    }
+    let (mut max, mut sum, mut n) = (0f64, 0f64, 0usize);
+    for (s, c) in vox.values() {
+        if *c < 30 {
+            continue;
+        }
+        let m = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt() / (*c as f64 * bond);
+        max = max.max(m);
+        sum += m * *c as f64;
+        n += c;
+    }
+    (max, if n > 0 { sum / n as f64 } else { 0.0 })
+}
 
 /// Grain positions made contiguous by a walk over bonds, for a grain whose
 /// projection covers a periodic axis that its lattice does not tile.

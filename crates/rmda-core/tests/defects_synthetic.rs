@@ -625,3 +625,72 @@ fn a_threaded_grain_is_not_refused_for_its_pairs_uniform_strain() {
         );
     }
 }
+
+/// `edge_dipole_block` with vacancies planted away from the strip and the
+/// grain labels' planes, then bent by `u_z = amp sin(2π x / L_x)`: a
+/// rotation about y that varies along x and comes back round the box, as a
+/// grain spanning a periodic axis can bend without more dislocations.
+fn bent_threaded_block(amp: f64) -> (Vec<Coord3>, [f64; 3], Vec<i32>) {
+    let (mut pos, l, _) = edge_dipole_block(30, 16, 8.25, 21.75);
+    let a = 3.165;
+    let (ya, yb) = (8.25 * a, 21.75 * a);
+    remove_spread(&mut pos, 12, |p| {
+        let zq = p[2] % (l[2] / 2.0);
+        (p[1] < ya - 8.0 || p[1] > yb + 8.0) && zq > 7.0 && zq < l[2] / 2.0 - 7.0
+    });
+    jitter(&mut pos, 0.02, 5);
+    for p in pos.iter_mut() {
+        p[2] = (p[2] + amp * (std::f64::consts::TAU * p[0] / l[0]).sin()).rem_euclid(l[2]);
+    }
+    let grain_of = pos
+        .iter()
+        .map(|p| {
+            let z = (p[2] - amp * (std::f64::consts::TAU * p[0] / l[0]).sin()).rem_euclid(l[2]);
+            i32::from(z > l[2] / 2.0)
+        })
+        .collect();
+    (pos, l, grain_of)
+}
+
+/// A threaded grain that also bends round the box (up to 0.9 bonds) is
+/// counted against a lattice bent periodically, exactly as the same grain
+/// unbent is on one lattice. A quadratic field reads such a bend as nearly
+/// none (the grain was counted on one straight lattice, with spurious
+/// interstitials), and the local census, which it fell back to when the
+/// walk round the box saw the bend, loses the pair's strip of missing plane.
+#[test]
+fn a_threaded_grain_bent_round_the_box_is_counted_on_a_bent_lattice() {
+    let cfg = DefectsConfig {
+        patch_size: Some(15.0),
+        ..Default::default()
+    };
+    let count = |amp: f64| {
+        let (pos, l, grain_of) = bent_threaded_block(amp);
+        let cell = UnitCell::orthorhombic(l[0], l[1], l[2]);
+        analyse_with(cell, &pos, &grain_of, 4, &cfg)
+    };
+    let straight = count(0.0);
+    for g in &straight.result.grains {
+        assert_eq!(g.reference, "global", "{}", report(&straight));
+    }
+    for amp in [1.0, 2.5] {
+        let r = count(amp);
+        for (g, s) in r.result.grains.iter().zip(&straight.result.grains) {
+            assert_eq!(g.reference, "bent", "{amp}: {}", report(&r));
+            assert_eq!(g.status, Status::Measured, "{amp}: {}", report(&r));
+            assert_eq!(
+                g.interior.interstitials + g.boundary.interstitials,
+                0,
+                "{amp}: {}",
+                report(&r)
+            );
+            let v = (g.interior.vacancies + g.boundary.vacancies) as i64;
+            let want = (s.interior.vacancies + s.boundary.vacancies) as i64;
+            assert!(
+                (v - want).abs() <= 3,
+                "{amp}: {v} vs {want}\n{}",
+                report(&r)
+            );
+        }
+    }
+}

@@ -891,6 +891,19 @@ frame beforehand:
    extra plane is counted as vacancies or interstitials; the pair's uniform
    strain then does not count as drift, only a bend does.
 
+   A grain that wraps round the box along an axis (spans it, its lattice
+   continuing across the periodic boundary) can only bend so that its
+   lattice comes back round the box, a bend the smooth fit above barely
+   reads. Its drift is also measured with a field periodic along the axes it
+   wraps (Fourier terms there, a quadratic along the others), and past 0.3
+   bonds it is counted against a lattice bent by that field (`ref=bent`;
+   stderr: "counted against a lattice bent periodically"), when that lattice
+   follows the crystal: the mean offset of the lattice atoms of each
+   `--patch-size` cube from its sites is at most 0.15 bonds. Threaded grains
+   included: the pair's uniform strain is left to the snapped lattice, as on
+   one lattice. Otherwise patches, then the local census, as before. Not for
+   a single grain filling the box whose atoms no lattice through it holds.
+
 Every reference auto uses resolves ambiguous atoms (as `--resolve-ambiguous`).
 The displacement gates (rms, off-lattice) are not applied under auto: they
 measure damage, and refused heavily damaged crystals one lattice counts
@@ -3257,7 +3270,7 @@ Run one with, e.g., `cargo test --release -p rmda-core --test cna_scale -- --ign
 | `crates/rmda-core/tests/grain_boundaries_bicrystal.rs` | the seam on real 3D bicrystals: planarity, no holes, order-invariance, 7 tests |
 | `crates/rmda-cli/tests/grain_boundaries.rs` | `rmda grain-boundaries` end-to-end, 9 tests |
 | `crates/rmda-core/tests/grain_seg_validation.rs` | `rmda segment`'s algorithm (§2.8): single crystals near the fundamental-zone boundary, bicrystals, a Voronoi polycrystal, a stacking fault, a Σ3 twin, thread invariance, 6 tests |
-| `crates/rmda-core/tests/defects_synthetic.rs` | the census (§2.9): planted vacancies and dumbbells, strained slabs, free clusters, a bicrystal, HCP, bent and graded crystals under patches, patch seams, thread invariance, 9 tests |
+| `crates/rmda-core/tests/defects_synthetic.rs` | the census (§2.9): planted vacancies and dumbbells, strained slabs, free clusters, a bicrystal, HCP, bent and graded crystals under patches, patch seams, thread invariance, threaded grains, one bent round the box (counted on a periodically bent lattice), 12 tests |
 | `crates/rmda-cli/tests/defects_cmd.rs` | `rmda defects` end-to-end: regions, segmentation, patch vs global, series mode with resume and refusal, unnumbered baselines, stacking faults, 7 tests |
 | `crates/rmda-cli/tests/poly3.rs` | the three-lattice (FCC/BCC/HCP) polycrystal over three frames: `segment` grain counts and labels, exact interior V/I per grain, `grain_events.csv` (ignored: expensive) |
 | `crates/rmda-core/src/io/**` | readers and writers: binary dumps against LAMMPS `binary2txt`, data-file styles, type labels, velocities, column skipping, gzip streaming, the frame index, parallel vs serial parse bit-identity |

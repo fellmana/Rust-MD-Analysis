@@ -1782,6 +1782,28 @@ counted locally, which cannot see planes stored across a periodic box. `auto` no
    the grain, so a loop's plane or a void is counted as in a straight crystal, with no patch seams or
    regions to merge. `nearest` undeforms the point (three fixed-point steps) and takes the best of
    the global nearest site and its first shell. Bent blocks 1–8° and bent polycrystals: exact.
+   **Bent round the box** (`curved::PeriodicField`). A grain that wraps round the box along an
+   axis (snapped there) can only bend so that its lattice comes back: `u` periodic along the axis.
+   A quadratic field is not, and its fit reads such a bend as nearly none: a threaded grain bent
+   by `u_z = 2.5 Å sin(2π x/L)` (0.9 bond) read a bend of 0.19 and was counted on one straight
+   lattice (49 spurious interstitials in one grain); bent further, the walk round the box failed
+   and the local census lost the pair's strip (16 vacancies counted for ~180). So such a grain
+   is also fitted with a periodic field, by least squares on the voxels' `F_v − I` against its
+   gradient: per wrapped axis two harmonics of the fractional coordinate, first-harmonic products
+   between wrapped axes and with the linear terms of the others, a quadratic along unwrapped
+   axes, and a free uniform gradient. The uniform gradient's part along wrapped axes (no periodic
+   field holds it: a threaded pair's share, up to half a Burgers vector across the box) is left
+   to the snapped lattice, as on one lattice; its part along unwrapped axes is kept. The field's
+   `max |u|` over the voxels joins the drift. Past the limit, a lattice bent by it (the
+   `CurvedLattice` above, its origin fitted again, since the straight lattice's origin, fitted to
+   a crystal bent by a few Å, can sit half a cell off) counts the grain when it follows the
+   crystal: the atom-weighted mean, over `--patch-size` voxels, of the mean offset of their
+   lattice atoms from its sites is at most 0.15 bond (`MAX_BENT_MISFIT`). Damage averages out of
+   a voxel's mean; a dislocation pair's own field does not (up to half a bond round its lines),
+   so the straight lattice on an unbent threaded grain it counts exactly reads 0.13–0.14, and the
+   bent one on the same grain bent 1–2.5 Å 0.12–0.14: those count what the unbent grain counts on
+   one lattice (within 2 vacancies of ~180, no interstitials). Not for a whole box whose atoms no
+   lattice holds (`unconserved_sites`).
 5. Otherwise patches (at least three patch sizes across), then the local census.
 
 **Ambiguous atoms, most constrained first** (`census::resolve_ordered`). Near a large loop a slab of

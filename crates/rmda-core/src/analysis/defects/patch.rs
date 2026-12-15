@@ -536,7 +536,7 @@ pub fn lattice_drift(
 }
 
 /// A voxel's fit: centroid, local deformation `F_v`, fit atoms.
-type VoxelFit = (Coord3, [[f64; 3]; 3], f64);
+pub type VoxelFit = (Coord3, [[f64; 3]; 3], f64);
 
 /// The grain's smooth deformation against `global`.
 ///
@@ -557,7 +557,6 @@ type VoxelFit = (Coord3, [[f64; 3]; 3], f64);
 /// 0.92. `None` when fewer than 4 voxels fit (a small grain, where one
 /// lattice cannot drift far); `residual` is infinite under 11 (no quadratic
 /// fit, so no bent lattice).
-#[allow(clippy::needless_range_loop)]
 pub fn deformation(
     global: &AffineLattice,
     cell: &UnitCell,
@@ -567,8 +566,28 @@ pub fn deformation(
     size: f64,
     par: &Par,
 ) -> Option<Deformation> {
+    deformation_from(
+        global,
+        &voxel_fits(global, cell, positions, fit_atoms, source, size, par),
+    )
+}
+
+/// The voxels' local deformations [`deformation`] fits its field to: the
+/// grain cut into voxels of `size`, each with at least [`MIN_PATCH_ATOMS`]
+/// fit atoms fitting its own `T_v`, `F_v = T_v T⁻¹`.
+pub fn voxel_fits(
+    global: &AffineLattice,
+    cell: &UnitCell,
+    positions: &[Coord3],
+    fit_atoms: &[u32],
+    source: &dyn NeighbourSource,
+    size: f64,
+    par: &Par,
+) -> Vec<VoxelFit> {
     let m = &global.motif;
-    let ti = global.t.inverse()?;
+    let Some(ti) = global.t.inverse() else {
+        return Vec::new();
+    };
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     for &i in fit_atoms {
@@ -627,13 +646,18 @@ pub fn deformation(
     } else {
         (0..nvox).map(one).collect()
     };
-    let w: Vec<VoxelFit> = fits.into_iter().flatten().collect();
+    fits.into_iter().flatten().collect()
+}
+
+/// [`deformation`]'s field, fitted to voxel fits.
+#[allow(clippy::needless_range_loop)]
+pub fn deformation_from(global: &AffineLattice, w: &[VoxelFit]) -> Option<Deformation> {
     if w.len() < 4 {
         return None;
     }
     let wsum: f64 = w.iter().map(|x| x.2).sum();
     let mut c0 = [0.0; 3];
-    for (x, _, n) in &w {
+    for (x, _, n) in w {
         for a in 0..3 {
             c0[a] += x[a] * n / wsum;
         }
@@ -655,11 +679,11 @@ pub fn deformation(
             r[2] * r[2],
         ]
     };
-    let lin_coef = weighted_fit(&w, &rel, &lin)?;
+    let lin_coef = weighted_fit(w, &rel, &lin)?;
     // The quadratic fit has ten terms: with fewer voxels the next order is
     // unknown, and no bent lattice is built on the field.
     let quad_coef = if w.len() >= 11 {
-        weighted_fit(&w, &rel, &quad)
+        weighted_fit(w, &rel, &quad)
     } else {
         None
     };
@@ -680,7 +704,7 @@ pub fn deformation(
     let bond = global.nn();
     let (mut drift, mut bend, mut residual) = (0f64, 0f64, 0f64);
     let pairs = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
-    for (x, _, _) in &w {
+    for (x, _, _) in w {
         let r = rel(x);
         // Drift: the linear field's displacement (unsymmetrised G, so that
         // incompatible bending counts too).
@@ -766,7 +790,7 @@ fn weighted_fit(
 
 /// The inverse of a small matrix by Gauss–Jordan with partial pivoting;
 /// `None` when singular.
-fn invert(a: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
+pub(super) fn invert(a: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
     let n = a.len();
     let mut m: Vec<Vec<f64>> = a
         .into_iter()
