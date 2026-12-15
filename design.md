@@ -1783,10 +1783,22 @@ counted locally, which cannot see planes stored across a periodic box. `auto` no
 crystal sits about b/2 off the lattice, every atom in it ambiguous. Resolved in rounds from every side
 at once, the labels continued from above and below the plane met on a folded surface, and a row
 crossing it three times holds a vacancy and an interstitial more than the loop. One atom at a time,
-the one whose labelled neighbours agree most (then disagree least, then fit best; ties by site and
-position, never file order), takes its site: each side's front grows through its half and they meet
-once, on the plane. On the Ti cascade frames this removed up to 14 % of the pairs (tabgap-2
+the one whose labelled neighbours agree most (then disagree least, then fit best at f32 precision;
+ties by position, never file order), takes its site: each side's front grows through its half and
+they meet once, on the plane. On the Ti cascade frames this removed up to 14 % of the pairs (tabgap-2
 2636 → 2279), nearly all an interstitial within 1.5 bonds of a vacancy (rounds: 356; ordered: 26).
+
+On a heavily damaged single crystal most atoms are ambiguous and this step sets the run's peak
+memory. It keeps, per ambiguous atom, its bonds in one flat array (neighbour u32 and f32 bond vector,
+16 B a bond), the atoms that list it packed the same way, its label, its position rank and its lowest
+queued priority; an atom-to-slot array (4 B per grain atom) replaces a hash map. Queue entries are
+16 B (priority packed in a u64, then position rank), and an atom is queued again only when a
+neighbour's label improves its priority; an entry whose priority has since got worse is checked when
+it comes up and queued again at the worse one. Every queued priority is at most the atom's current
+one, so the atom taken is still the one whose current priority is best, as when every change was
+queued. On the Ti cascade frames the step's own peak went from 1.13–1.15 kB to 0.40–0.44 kB per
+ambiguous atom, with identical counts and defect files under `periodic` and `auto`. The bonds are
+gathered in two passes (count, then fill in place) so they are never held twice.
 
 **Islands** (`frame::absorb_islands`). Segmentation makes a grain of any coherent patch of another
 structure or orientation: inside a grain that is a defect (the FCC core of a large collapsed loop in

@@ -134,26 +134,93 @@ fn resolve_ambiguous(
             .fold(f64::INFINITY, f64::min)
     };
     let lim2 = (AMBIGUOUS * nn).powi(2);
-    let amb: Vec<usize> = par
+    assert!(
+        positions.len() < u32::MAX as usize,
+        "a grain of {} atoms is past the u32 atom index",
+        positions.len()
+    );
+    let amb: Vec<u32> = par
         .map_chunks(positions.len(), |a, b| {
             (a..b)
                 .filter(|&i| lat.nearest(positions[i]).2 > lim2)
+                .map(|i| i as u32)
                 .collect::<Vec<_>>()
         })
-        .into_iter()
-        .flatten()
-        .collect();
-    let bonds: Vec<Vec<(usize, Coord3)>> = par.install(|| {
+        .concat();
+    let bonds = Bonds::gather(&amb, neighbours, par);
+    resolve_ordered(lat, positions, &amb, &bonds, canonical, par)
+}
+
+/// One bond of an ambiguous atom: the neighbour (grain atom) and the bond
+/// vector to it, 16 B.
+#[derive(Clone, Copy, Default)]
+struct Bond {
+    to: u32,
+    v: [f32; 3],
+}
+
+/// The ambiguous atoms' bonds, flat: atom `a`'s are `bond[off[a]..off[a + 1]]`.
+/// On a heavily damaged grain most atoms are ambiguous, so this is the
+/// census's largest array: 16 B a bond, with no per-atom allocation.
+struct Bonds {
+    off: Vec<usize>,
+    bond: Vec<Bond>,
+}
+
+impl Bonds {
+    /// Two passes over the neighbour query, counting then filling in place,
+    /// so the bonds are never held twice.
+    fn gather(amb: &[u32], neighbours: &Neighbours, par: &Par) -> Bonds {
         use rayon::prelude::*;
-        amb.par_iter()
-            .map(|&i| {
+        let counts: Vec<u8> = par
+            .map_chunks(amb.len(), |a, b| {
                 let mut v = Vec::new();
-                neighbours(i, &mut v);
-                v
+                let mut c = Vec::with_capacity(b - a);
+                for &i in &amb[a..b] {
+                    neighbours(i as usize, &mut v);
+                    c.push(u8::try_from(v.len()).expect("at most 255 neighbours"));
+                }
+                c
             })
-            .collect()
-    });
-    resolve_ordered(lat, positions, &amb, &bonds, canonical)
+            .concat();
+        let mut off = Vec::with_capacity(amb.len() + 1);
+        off.push(0usize);
+        for &c in &counts {
+            off.push(off[off.len() - 1] + c as usize);
+        }
+        drop(counts);
+        let mut bond = vec![Bond::default(); off[amb.len()]];
+        // Disjoint slices, one per chunk of atoms.
+        let ranges = par.chunk_ranges(amb.len());
+        let mut slices = Vec::with_capacity(ranges.len());
+        let mut rest: &mut [Bond] = &mut bond;
+        for &(a, b) in &ranges {
+            let (head, tail) = rest.split_at_mut(off[b] - off[a]);
+            slices.push(((a, b), head));
+            rest = tail;
+        }
+        par.install(|| {
+            slices.into_par_iter().for_each(|((a, b), out)| {
+                let mut v = Vec::new();
+                let mut w = 0;
+                for &i in &amb[a..b] {
+                    neighbours(i as usize, &mut v);
+                    for &(j, d) in &v {
+                        out[w] = Bond {
+                            to: j as u32,
+                            v: d.map(|x| x as f32),
+                        };
+                        w += 1;
+                    }
+                }
+            })
+        });
+        Bonds { off, bond }
+    }
+
+    fn of(&self, a: usize) -> &[Bond] {
+        &self.bond[self.off[a]..self.off[a + 1]]
+    }
 }
 
 /// [`resolve_ambiguous`]'s labelling, most constrained atom first.
@@ -165,47 +232,87 @@ fn resolve_ambiguous(
 /// it three times holds a vacancy and an interstitial more than the loop
 /// (spurious Frenkel pairs on a collapsed disc, 400 on a crowded 3.5M-atom
 /// block). Here one atom at a time takes its site, the one whose labelled
-/// neighbours agree most (then disagree least, then whose bonds fit best):
-/// each side's front grows through its own half of the slab, where the
-/// neighbours behind it agree, and the two meet once, on the plane, where
-/// the votes split.
+/// neighbours agree most (then disagree least, then whose bonds fit best,
+/// then by position): each side's front grows through its own half of the
+/// slab, where the neighbours behind it agree, and the two meet once, on
+/// the plane, where the votes split.
+///
+/// Memory is what bounds this on a heavily damaged grain, so the queue holds
+/// 16 B entries (priority, position rank) and an atom is queued again only
+/// when a neighbour's label improves its priority. An entry whose priority
+/// has since got worse is checked when it comes up and queued again at the
+/// worse one: every queued priority is at most the atom's current one, so the
+/// atom taken is still the one whose current priority is best.
 fn resolve_ordered(
     lat: &dyn Reference,
     positions: &[Coord3],
-    amb: &[usize],
-    bonds: &[Vec<(usize, Coord3)>],
+    amb: &[u32],
+    bonds: &Bonds,
     canonical: &(dyn Fn(Site) -> Site + Sync),
+    par: &Par,
 ) -> HashMap<usize, Site> {
+    use rayon::prelude::*;
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
-    let slot: HashMap<usize, usize> = amb.iter().enumerate().map(|(a, &i)| (i, a)).collect();
-    // Ambiguous atoms that list each one as a neighbour.
-    let mut rev: Vec<Vec<u32>> = vec![Vec::new(); amb.len()];
-    for (a, b) in bonds.iter().enumerate() {
-        for &(j, _) in b {
-            if let Some(&s) = slot.get(&j) {
-                rev[s].push(a as u32);
+    let m = amb.len();
+    let mut slot = vec![u32::MAX; positions.len()];
+    for (a, &i) in amb.iter().enumerate() {
+        slot[i as usize] = a as u32;
+    }
+    // Ambiguous atoms that list each one as a neighbour, packed as `bonds`.
+    let mut rev_off = vec![0usize; m + 1];
+    for b in &bonds.bond {
+        let s = slot[b.to as usize];
+        if s != u32::MAX {
+            rev_off[s as usize + 1] += 1;
+        }
+    }
+    for a in 0..m {
+        rev_off[a + 1] += rev_off[a];
+    }
+    let mut rev = vec![0u32; rev_off[m]];
+    let mut fill = rev_off[..m].to_vec();
+    for a in 0..m {
+        for b in bonds.of(a) {
+            let s = slot[b.to as usize];
+            if s != u32::MAX {
+                rev[fill[s as usize]] = a as u32;
+                fill[s as usize] += 1;
             }
         }
     }
-    let mut label: Vec<Option<Site>> = vec![None; amb.len()];
+    drop(fill);
+    // Position order, the last tie-break (no file order).
+    let mut by_rank: Vec<u32> = (0..m as u32).collect();
+    par.install(|| {
+        by_rank.par_sort_unstable_by_key(|&a| {
+            let x = positions[amb[a as usize] as usize];
+            (x.map(|v| v.to_bits()), a)
+        })
+    });
+    let mut rank = vec![0u32; m];
+    for (r, &a) in by_rank.iter().enumerate() {
+        rank[a as usize] = r as u32;
+    }
+    let mut label: Vec<Option<Site>> = vec![None; m];
     // The best site for `a` from its labelled neighbours, with its priority
     // (smaller first): fewer agreeing votes last, then more dissent, then the
-    // worse bond fit, then by site and position (no file order).
-    type Prio = (u32, u32, u64, [i32; 3], u8, [u64; 3]);
-    let best = |a: usize, label: &[Option<Site>]| -> Option<(Prio, Site)> {
-        let mut tally: Vec<(Site, u32, f64)> = Vec::new();
+    // worse mean bond fit (at f32 precision).
+    let best = |a: usize, label: &[Option<Site>]| -> Option<(u64, Site)> {
+        let mut tally: Vec<(Site, u32, f64)> = Vec::with_capacity(16);
         let mut total = 0u32;
-        for &(j, bond) in &bonds[a] {
-            let from = match slot.get(&j) {
-                None => canonical(lat.nearest(positions[j]).0),
-                Some(&s) => match label[s] {
+        for b in bonds.of(a) {
+            let j = b.to as usize;
+            let from = match slot[j] {
+                u32::MAX => canonical(lat.nearest(positions[j]).0),
+                s => match label[s as usize] {
                     Some(s) => s,
                     None => continue,
                 },
             };
             let p = lat.position(from);
-            let (s, _, d2) = lat.nearest([p[0] - bond[0], p[1] - bond[1], p[2] - bond[2]]);
+            let v = b.v.map(f64::from);
+            let (s, _, d2) = lat.nearest([p[0] - v[0], p[1] - v[1], p[2] - v[2]]);
             let s = canonical(s);
             total += 1;
             match tally.iter_mut().find(|t| t.0 == s) {
@@ -221,49 +328,56 @@ fn resolve_ordered(
                 .then(a.2.total_cmp(&b.2))
                 .then((a.0.n, a.0.k).cmp(&(b.0.n, b.0.k)))
         })?;
-        let x = positions[amb[a]];
-        let fit = (t.2 / t.1 as f64).max(0.0);
-        Some((
-            (
-                u32::MAX - t.1,
-                total - t.1,
-                fit.to_bits(),
-                t.0.n,
-                t.0.k,
-                x.map(|v| v.to_bits()),
-            ),
-            t.0,
-        ))
+        let fit = ((t.2 / t.1 as f64).max(0.0) as f32).to_bits() as u64;
+        let agree = u64::from(255 - t.1.min(255));
+        let dissent = u64::from((total - t.1).min(255));
+        Some(((agree << 56) | (dissent << 48) | (fit << 16), t.0))
     };
-    let mut heap: BinaryHeap<Reverse<(Prio, u32, u32)>> = BinaryHeap::new();
-    let mut stamp: Vec<u32> = vec![0; amb.len()];
-    for a in 0..amb.len() {
+    // Every atom's lowest queued priority (`u64::MAX`: not queued).
+    let mut queued: Vec<u64> = vec![u64::MAX; m];
+    par.fill(&mut queued, |a, q| {
         if let Some((p, _)) = best(a, &label) {
-            heap.push(Reverse((p, a as u32, 0)));
+            *q = p;
         }
-    }
-    while let Some(Reverse((_, a, st))) = heap.pop() {
-        let a = a as usize;
-        if label[a].is_some() || st != stamp[a] {
-            continue;
+    });
+    let mut heap: BinaryHeap<Reverse<(u64, u32)>> = queued
+        .iter()
+        .enumerate()
+        .filter(|&(_, &p)| p != u64::MAX)
+        .map(|(a, &p)| Reverse((p, rank[a])))
+        .collect::<Vec<_>>()
+        .into();
+    while let Some(Reverse((p, r))) = heap.pop() {
+        let a = by_rank[r as usize] as usize;
+        if label[a].is_some() || p != queued[a] {
+            continue; // labelled, or a better entry superseded this one
         }
-        let Some((_, site)) = best(a, &label) else {
+        let Some((now, site)) = best(a, &label) else {
             continue;
         };
+        debug_assert!(now >= p, "a priority improved without being queued");
+        if now > p {
+            queued[a] = now;
+            heap.push(Reverse((now, r)));
+            continue;
+        }
         label[a] = Some(site);
-        for &b in &rev[a] {
+        for &b in &rev[rev_off[a]..rev_off[a + 1]] {
             let b = b as usize;
             if label[b].is_none() {
-                if let Some((p, _)) = best(b, &label) {
-                    stamp[b] += 1;
-                    heap.push(Reverse((p, b as u32, stamp[b])));
+                if let Some((q, _)) = best(b, &label) {
+                    if q < queued[b] {
+                        queued[b] = q;
+                        heap.push(Reverse((q, rank[b])));
+                    }
                 }
             }
         }
     }
+    drop((heap, queued, rev, rev_off, rank, by_rank, slot));
     amb.iter()
         .zip(label)
-        .filter_map(|(&i, l)| l.map(|s| (i, s)))
+        .filter_map(|(&i, l)| l.map(|s| (i as usize, s)))
         .collect()
 }
 
