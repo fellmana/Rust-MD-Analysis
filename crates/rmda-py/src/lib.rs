@@ -2704,6 +2704,20 @@ fn defects_dict<'py>(
         }),
     )?;
     t.set_item("lattice_drift", floats(&|g| g.lattice_drift))?;
+    for (d, name) in ["x", "y", "z"].iter().enumerate() {
+        t.set_item(
+            format!("walk_translations_{name}"),
+            ints(&|g| g.walk_translations[d] as i64),
+        )?;
+    }
+    t.set_item(
+        "unconserved_sites",
+        floats(&|g| g.unconserved_sites.map_or(f64::NAN, |d| d as f64)),
+    )?;
+    t.set_item(
+        "fallback",
+        gs.iter().map(|g| g.fallback.join(";")).collect::<Vec<_>>(),
+    )?;
     t.set_item("n_atoms", ints(&|g| g.n_atoms as i64))?;
     t.set_item("n_crystalline", ints(&|g| g.n_crystalline as i64))?;
     t.set_item("structure", ints(&|g| g.structure as i64))?;

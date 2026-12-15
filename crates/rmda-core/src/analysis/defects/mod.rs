@@ -251,6 +251,16 @@ pub struct GrainReport {
     /// translations gives the box as many lattice sites as atoms: sites
     /// minus atoms under the translations used. `None` otherwise.
     pub unconserved_sites: Option<i64>,
+    /// Distinct lattice translations the walk's loops round the box gave
+    /// per axis: more than one is a dislocation spanning the grain;
+    /// hundreds, a dense network. 0 where no loop closed along the axis, or
+    /// where there was no walk (the box closes on one lattice translation,
+    /// or the axis is not periodic).
+    pub walk_translations: [usize; 3],
+    /// Auto: the references tried before the one counted, each with why it
+    /// was refused (`periodic:unconserved`, `global:gate_phase_agreement`,
+    /// ...); empty when the first was used.
+    pub fallback: Vec<String>,
     pub rms_displacement: f64,
     pub offlattice_fraction: f64,
     pub domain_converged: bool,
@@ -296,6 +306,8 @@ impl GrainReport {
             pair_rms: f64::NAN,
             snapped: [false; 3],
             unconserved_sites: None,
+            walk_translations: [0; 3],
+            fallback: Vec::new(),
             rms_displacement: f64::NAN,
             offlattice_fraction: f64::NAN,
             domain_converged: false,
@@ -597,6 +609,7 @@ pub fn run_typed(
             ..cfg.clone()
         };
         let mut cfg = cfg;
+        let mut fallback: Vec<String> = Vec::new();
         // Auto counts a grain that is the whole periodic box as `periodic`
         // does when its lattice holds the atoms: the crystal's one lattice
         // sees defects stored as whole planes, which no local lattice does.
@@ -647,6 +660,15 @@ pub fn run_typed(
                     ),
                     Err(e) => e.to_string(),
                 };
+                fallback.push(format!(
+                    "periodic:{}",
+                    match &r {
+                        Ok((rep, _)) if rep.status != Status::Measured => rep.status.label(),
+                        Ok((rep, _)) if rep.unconserved_sites.is_some() => "unconserved",
+                        Ok(_) => "incommensurate",
+                        Err(_) => "error",
+                    }
+                ));
                 if cfg.reference == ReferenceMode::Periodic {
                     eprintln!(
                         "defects: grain {g}: not a periodic single crystal for --reference \
@@ -707,6 +729,10 @@ pub fn run_typed(
                 Err(e) => e.to_string(),
             };
             eprintln!("defects: grain {g}: {why} under global/patch; counting it locally");
+            fallback.push(match &res {
+                Ok((r, _)) => format!("global:{}", r.status.label()),
+                Err(_) => "global:error".to_owned(),
+            });
             let local_cfg = DefectsConfig {
                 reference: ReferenceMode::Local,
                 ..cfg.clone()
@@ -758,6 +784,7 @@ pub fn run_typed(
         match res {
             Ok((r, census)) => {
                 rep = r;
+                rep.fallback = fallback;
                 if let Some(c) = census {
                     for (local, &atom) in atoms.iter().enumerate() {
                         result.displacement[atom as usize] = c.displacement[local];
@@ -1132,6 +1159,7 @@ fn one_grain(
     // Lattice translations of the box vectors the walk closed loops along.
     let mut translations = [None; 3];
     let mut unconserved_sites = None;
+    let mut walk_translations = [0; 3];
     let (local, spans) = match walk {
         None => (place(cell, positions, atoms, covered, cut), covered),
         Some((lat, open, floor, coherent)) => {
@@ -1183,6 +1211,7 @@ fn one_grain(
                 .map(|d| ["x", "y", "z"][d])
                 .collect();
             translations = [0, 1, 2].map(|d| cands[d].first().map(|v| v.0));
+            walk_translations = [0, 1, 2].map(|d| cands[d].len());
             // The whole periodic box one grain: the translations that
             // conserve the atoms, not the majority's (see
             // [`conserving_translations`]). Checked also when every loop
@@ -1297,6 +1326,7 @@ fn one_grain(
     rep.pair_rms = fitted.pair_rms;
     rep.snapped = fitted.snapped;
     rep.unconserved_sites = unconserved_sites;
+    rep.walk_translations = walk_translations;
 
     let env = Env {
         index,

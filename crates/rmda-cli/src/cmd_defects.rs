@@ -1306,7 +1306,8 @@ fn grain_header(antisites: bool) -> String {
      interstitials,gb_sites,gb_atoms,gb_vacancies,gb_interstitials,clusters,largest_cluster,\
      t_xx,t_xy,t_xz,t_yx,t_yy,t_yz,t_zx,t_zy,t_zz,net_vacancies,gb_net_vacancies,local_chunks,\
      local_defect_atoms,local_unresolved,local_regions,local_region_atoms,local_extended_atoms,\
-     local_fit_rms,face_agreement,lattice_drift";
+     local_fit_rms,face_agreement,lattice_drift,walk_translations_x,walk_translations_y,\
+     walk_translations_z,unconserved_sites,fallback";
     if antisites {
         format!("{base},antisites,gb_antisites,sublattice_types")
     } else {
@@ -1357,7 +1358,7 @@ fn write_grain_rows(w: &mut dyn Write, prefix: &str, f: &Frame, out: &FrameOutpu
             w,
             "{prefix}{},{},{},{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{},{},{},{},\
              {},{},{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},\
-             {},{},{},{},{}",
+             {},{},{},{},{},{},{},{},{},{}",
             f.meta.timestep,
             g.grain,
             out.stable_id(g.grain),
@@ -1406,6 +1407,11 @@ fn write_grain_rows(w: &mut dyn Write, prefix: &str, f: &Frame, out: &FrameOutpu
             } else {
                 String::new()
             },
+            g.walk_translations[0],
+            g.walk_translations[1],
+            g.walk_translations[2],
+            g.unconserved_sites.map_or(String::new(), |d| d.to_string()),
+            g.fallback.join(";"),
         )?;
         // Antisites: -1 withheld (unmeasured), empty for a grain without a
         // count.
