@@ -11,7 +11,9 @@
 //! at the turn. Here two BCC slabs 3.5° apart about the boundary normal (a
 //! twist) of unequal width, with thermal orientation noise, meet across a
 //! 6 Å band; beside it one side is distorted, so its seed pieces start back
-//! from the boundary. The orientations are set directly (PTM is not run).
+//! from the boundary. A second block threads a dislocation pair through both
+//! grains instead, whose turn of the lattice beside each line an average over
+//! a few bonds removes. The orientations are set directly (PTM is not run).
 
 use rmda_core::analysis::grain_seg::{segment, Regrow, SegConfig, Segmentation};
 use rmda_core::analysis::orient::qmul;
@@ -54,11 +56,45 @@ fn noise(r: &mut u64, sigma: f64) -> [f64; 4] {
     axis_angle(axis, sigma * g(u(), u()))
 }
 
+/// Two edge dislocations of opposite sign threading along x (the twist
+/// axis), through both grains: lines at y = L/4 and 3L/4, z = L/2 of the
+/// L × L cross-section, Burgers vector along y. Each turns the lattice about
+/// its line by b/(2π) · Δz/r², toward one grain on one side of its glide
+/// plane and toward the other on the other. Returns degrees.
+fn dipole_turn(y: f64, z: f64, l: f64) -> f64 {
+    const B: f64 = 2.49;
+    let mut w = 0.0;
+    for (yl, s) in [(0.25 * l, 1.0), (0.75 * l, -1.0)] {
+        for iy in -6..=6 {
+            for iz in -6..=6 {
+                let dy = y - yl - iy as f64 * l;
+                let dz = z - 0.5 * l - iz as f64 * l;
+                w -= s * B / std::f64::consts::TAU * dz / (dy * dy + dz * dz + 1.0);
+            }
+        }
+    }
+    w.to_degrees()
+}
+
+/// What `twist_bicrystal` adds to the plain two slabs.
+#[derive(Clone, Copy)]
+enum Extra {
+    /// The distorted layer beside the boundary (`WAVY`, `WAVE`, `DEPTH`).
+    Wavy,
+    /// A dislocation pair threading both grains (`dipole_turn`).
+    Dipole,
+}
+
 /// BCC block, open along x, periodic in y and z. The turn about x is 0 for
 /// x < LEFT, TURN for x > LEFT + BAND, linear between. Per atom: -1 in the
 /// left grain, +1 in the right, 0 in the band.
-fn twist_bicrystal() -> (UnitCell, Vec<Coord3>, Vec<PtmAtom>, Vec<i8>) {
-    let (nx, ny, nz) = (((LEFT + BAND + RIGHT) / A) as usize, 12, 12);
+fn twist_bicrystal(extra: Extra) -> (UnitCell, Vec<Coord3>, Vec<PtmAtom>, Vec<i8>) {
+    let m = match extra {
+        Extra::Wavy => 12,
+        Extra::Dipole => 24,
+    };
+    let (nx, ny, nz) = (((LEFT + BAND + RIGHT) / A) as usize, m, m);
+    let l_yz = m as f64 * A;
     let base = axis_angle([0.2, 0.5, 0.8], 17.0);
     let mut r = 0x2545_f491_4f6c_dd1du64;
     let mut pos = Vec::new();
@@ -75,7 +111,11 @@ fn twist_bicrystal() -> (UnitCell, Vec<Coord3>, Vec<PtmAtom>, Vec<i8>) {
                     ];
                     let t = ((p[0] - 5.0 - LEFT) / BAND).clamp(0.0, 1.0);
                     let xr = p[0] - 5.0 - LEFT - BAND;
-                    let wavy = if xr > 0.0 && xr < DEPTH {
+                    let turn = match extra {
+                        Extra::Wavy => 0.0,
+                        Extra::Dipole => dipole_turn(p[1], p[2], l_yz),
+                    };
+                    let wavy = if matches!(extra, Extra::Wavy) && xr > 0.0 && xr < DEPTH {
                         let w = std::f64::consts::TAU / WAVE;
                         WAVY * (w * p[1]).sin() * (w * p[2]).cos()
                     } else {
@@ -85,7 +125,7 @@ fn twist_bicrystal() -> (UnitCell, Vec<Coord3>, Vec<PtmAtom>, Vec<i8>) {
                         noise(&mut r, NOISE),
                         qmul(
                             axis_angle([0.0, 0.0, 1.0], wavy),
-                            qmul(axis_angle([1.0, 0.0, 0.0], t * TURN), base),
+                            qmul(axis_angle([1.0, 0.0, 0.0], t * TURN + turn), base),
                         ),
                     );
                     pos.push(p);
@@ -125,8 +165,8 @@ fn majority(s: &Segmentation, side: &[i8], which: i8) -> (i32, f64) {
     (g, n as f64 / total as f64)
 }
 
-fn run(regrow: Regrow, threads: usize) -> Segmentation {
-    let (cell, pos, ptm, _) = twist_bicrystal();
+fn run(regrow: Regrow, extra: Extra, threads: usize) -> Segmentation {
+    let (cell, pos, ptm, _) = twist_bicrystal(extra);
     let cfg = SegConfig {
         threshold: 2.0,
         regrow,
@@ -137,8 +177,8 @@ fn run(regrow: Regrow, threads: usize) -> Segmentation {
 
 #[test]
 fn a_low_angle_twist_boundary_is_placed_where_the_lattice_turns() {
-    let (_, _, _, side) = twist_bicrystal();
-    let s = run(Regrow::Orientation, 4);
+    let (_, _, _, side) = twist_bicrystal(Extra::Wavy);
+    let s = run(Regrow::Orientation, Extra::Wavy, 4);
     let sizes: Vec<usize> = s.grains.iter().map(|g| g.size).collect();
     let (gl, fl) = majority(&s, &side, -1);
     let (gr, fr) = majority(&s, &side, 1);
@@ -157,8 +197,8 @@ fn flood_regrowth_stays_the_default_and_misplaces_this_boundary() {
     // grain goes to the left one: the case `Regrow::Orientation` is for (and
     // proof that the block exercises it).
     assert_eq!(SegConfig::default().regrow, Regrow::Flood);
-    let (_, _, _, side) = twist_bicrystal();
-    let s = run(Regrow::Flood, 4);
+    let (_, _, _, side) = twist_bicrystal(Extra::Wavy);
+    let s = run(Regrow::Flood, Extra::Wavy, 4);
     let sizes: Vec<usize> = s.grains.iter().map(|g| g.size).collect();
     let (gl, _) = majority(&s, &side, -1);
     let (gr, fr) = majority(&s, &side, 1);
@@ -171,8 +211,27 @@ fn flood_regrowth_stays_the_default_and_misplaces_this_boundary() {
 
 #[test]
 fn orientation_regrowth_does_not_depend_on_thread_count() {
-    let a = run(Regrow::Orientation, 1);
-    let b = run(Regrow::Orientation, 4);
+    let a = run(Regrow::Orientation, Extra::Dipole, 1);
+    let b = run(Regrow::Orientation, Extra::Dipole, 4);
     assert_eq!(a.grain, b.grain);
     assert_eq!(a.split_crystallites, b.split_crystallites);
+}
+
+#[test]
+fn a_dislocation_pair_does_not_carry_its_lattice_into_the_other_grain() {
+    // Within about 13 Å of each line, on one side, the pair turns the lattice
+    // more than half the misorientation toward the other grain: an atom's
+    // first shell alone sends it there. Averaged over a few bonds the turn,
+    // opposite on the two sides of each line, cancels.
+    let (_, _, _, side) = twist_bicrystal(Extra::Dipole);
+    let s = run(Regrow::Orientation, Extra::Dipole, 4);
+    let sizes: Vec<usize> = s.grains.iter().map(|g| g.size).collect();
+    let (gl, fl) = majority(&s, &side, -1);
+    let (gr, fr) = majority(&s, &side, 1);
+    assert!(s.split_crystallites > 0, "nothing split: grains {sizes:?}");
+    assert_ne!(gl, gr, "the two grains merged: grains {sizes:?}");
+    assert!(
+        fl > 0.995 && fr > 0.995,
+        "grains not whole ({fl:.4}, {fr:.4}): {sizes:?}"
+    );
 }

@@ -1097,18 +1097,37 @@ scale to 10⁸ atoms, and it stays close to OVITO's semantics.
    dislocation network, so every bond across it passes θ_core and the boundary lands where the fronts
    meet. Where one side is distorted next to the boundary (a dislocation network's strain), the probe
    finds no piece there and that side's seeds start back from it: the fronts meet inside that grain.
-   `Regrow::Orientation` grows best match first instead: a min-heap on the disorientation between an
-   atom's orientation averaged over its first shell (per-atom PTM noise is about 1°, a low-angle step a
-   few degrees) and the bordering piece's seed mean, ties by atom then piece, so the result does not
-   depend on the thread count. Both cross the same bonds and keep every piece connected.
-   No orientation criterion tells a boundary from a turn of the lattice inside a grain as large: a
-   dislocation pair d apart turns the lattice between its lines by about b/d (1.4° for b = 2.5 Å and
-   d = 100 Å), and atoms
-   there can go to a grain a few degrees away. `flood` stays the default so that results calibrated on
-   it (the 128M W polycrystal against OVITO) do not move; a split under `flood` prints a warning. Test:
-   `tests/grain_seg_low_angle.rs` (two BCC slabs 3.5° apart in twist, 0.6° orientation noise, a ±1.5°
-   distorted layer 25 Å deep on one side, `threshold` 2°: `flood` puts 12 % of that grain in the
-   other, `orientation` none; thread invariance).
+   `Regrow::Orientation` grows best match first instead: a min-heap on an atom's disorientation to the
+   bordering piece's seed mean, ties by atom then piece. Both cross the same bonds and keep every piece
+   connected.
+
+   The disorientation is averaged before it is compared. Each atom of a split crystallite gets its
+   disorientation to every piece of that crystallite; each value is then averaged with Gaussian weights,
+   σ = 3.5 nearest-neighbour distances (`SMOOTH_BONDS`, cut at 2σ, below half the shortest periodic
+   height), over the atoms of the same crystallite and structure. Comparing two averaged
+   disorientations compares the averaged "which piece is nearer" score, so a boundary's step stays where
+   it is. Two things are averaged out:
+   - per-atom PTM noise, about 1° against a low-angle step of a few degrees;
+   - the turn an edge dislocation gives the lattice about its line, b/(2π)·Δ/r², opposite on the two
+     sides of its glide plane. Within about 13 Å of a line (b = 2.5 Å), on one side, it exceeds half a
+     3.5° misorientation. A first-shell average (the first version of this option) sends those atoms
+     to the other grain: a tongue of the wrong grain along each line.
+
+   The averages are computed once, in parallel, before the growth. Each sum is in the k-NN index's slot
+   order, which a serial counting sort fixes, so the result does not depend on the thread count. The
+   cost is a neighbour sum over about 2,000 atoms per atom of a split crystallite, several times
+   `flood`'s time. Narrower than about 2σ, a turn of the lattice (a nanograin, a sub-grain) is averaged
+   with its surroundings. A dislocation pair's net turn between its lines, about b/d for spacing d, is
+   not antisymmetric and is not averaged out; it is small next to a boundary unless d is a few nm.
+
+   `flood` stays the default so that results calibrated on it (the 128M W polycrystal against OVITO)
+   do not move; a split under `flood` prints a warning. Tests: `tests/grain_seg_low_angle.rs`, two BCC
+   slabs 3.5° apart in twist, 0.6° orientation noise, `threshold` 2°:
+   - with a ±1.5° distorted layer 25 Å deep on one side, `flood` puts 12 % of that grain in the other,
+     `orientation` none;
+   - with an edge dislocation pair threading both grains along the twist axis, 34 Å apart, the
+     first-shell average put 3.7 % of each grain in the other, the 3.5-bond average under 0.5 %;
+   - thread invariance.
 
    A first version kept the probe's own fragmentation (regrew the crystallite at θ_core/2ⁿ and kept
    whatever came out) and flagged crystallites by `min_size`. On the 128M frame it gave 1916 grains for

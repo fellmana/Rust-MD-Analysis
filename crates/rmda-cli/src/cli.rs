@@ -276,8 +276,10 @@ pub(crate) enum RegrowArg {
     /// meet, not where the lattice turns.
     Flood,
     /// Best orientation match first: an atom joins the bordering piece whose
-    /// mean orientation is nearest its own (averaged over its first shell).
-    /// Places the boundary where the lattice turns.
+    /// mean orientation is nearest its own, averaged over a few bonds
+    /// (Gaussian, σ = 3.5 nearest-neighbour distances). Places the boundary
+    /// where the lattice turns, and keeps a dislocation's turn of the lattice
+    /// beside it from carrying atoms into the other grain. Slower.
     Orientation,
 }
 

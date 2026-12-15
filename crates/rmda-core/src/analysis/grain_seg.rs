@@ -66,9 +66,11 @@ pub enum Regrow {
     #[default]
     Flood,
     /// Best match first: an atom bordering a piece joins the one whose mean
-    /// orientation its own, averaged with its first shell, is nearest, in
-    /// increasing order of that disorientation. The boundary lands where the
-    /// lattice turns.
+    /// orientation is nearest its own, in increasing order of that
+    /// disorientation, averaged over the atoms around it (a Gaussian of 3.5
+    /// nearest-neighbour distances, inside the crystallite). The boundary
+    /// lands where the lattice turns; a dislocation's turn of the lattice,
+    /// opposite on the two sides of its line, averages out.
     Orientation,
 }
 
@@ -572,29 +574,94 @@ pub fn segment(
                 }
                 let pmean: HashMap<u32, [f64; 4]> =
                     acc.iter().map(|(&k, a)| (k, a.mean())).collect();
-                // An atom's orientation averaged with its first shell (PTM's
-                // per-atom noise is about 1°, a low-angle boundary's step a
-                // few degrees), computed once per atom.
-                let mut smooth: HashMap<u32, [f64; 4]> = HashMap::new();
-                let mut ks2 = KnnScratch::default();
-                let mut nb2 = Vec::new();
-                let mut smoothed = |j: usize| -> [f64; 4] {
-                    *smooth.entry(j as u32).or_insert_with(|| {
-                        let st = structure_of(j);
-                        let g = &groups[&st];
-                        let mut m = MeanAcc::new(q(j));
-                        m.add(&q(j), 1.0, g);
-                        index.knn(j, positions[j], shell(st), &mut ks2, &mut nb2);
-                        for &(k, _, _) in nb2.iter() {
-                            let k = k as usize;
-                            if crystalline(k) && structure_of(k) == st {
-                                m.add(&q(k), 1.0, g);
+                // The pieces of each split crystallite, in atom order.
+                let mut pieces_of: HashMap<u32, Vec<u32>> = HashMap::new();
+                for &p in pmean.keys() {
+                    pieces_of.entry(cid[p as usize]).or_default().push(p);
+                }
+                for v in pieces_of.values_mut() {
+                    v.sort_unstable();
+                }
+                // Every atom of a split crystallite, and where its values
+                // start: one per piece of its crystallite.
+                let members: Vec<u32> = (0..n as u32)
+                    .filter(|&i| crystalline(i as usize) && accepted[cid[i as usize] as usize])
+                    .collect();
+                let mut slot = vec![u32::MAX; n];
+                let mut off = Vec::with_capacity(members.len() + 1);
+                off.push(0usize);
+                for (m, &i) in members.iter().enumerate() {
+                    slot[i as usize] = m as u32;
+                    off.push(off[m] + pieces_of[&cid[i as usize]].len());
+                }
+                // Each atom's disorientation to each piece's mean.
+                let raw: Vec<f32> = par
+                    .map_chunks(members.len(), |s, e| {
+                        let mut v = Vec::with_capacity(off[e] - off[s]);
+                        for &i in &members[s..e] {
+                            let i = i as usize;
+                            let g = &groups[&structure_of(i)];
+                            for p in &pieces_of[&cid[i]] {
+                                v.push(orient::disorientation(&q(i), &pmean[p], g) as f32);
                             }
                         }
-                        m.mean()
+                        v
                     })
+                    .concat();
+                // ...averaged over a Gaussian of SMOOTH_BONDS nearest-neighbour
+                // distances (cut at two widths) over the atoms of the same
+                // crystallite and structure. Per-atom PTM noise is about 1°;
+                // a dislocation inside a grain turns the lattice beside it by
+                // b/(2πr), opposite on its two sides, so an average this wide
+                // cancels it, while a boundary's step stays where it is.
+                const SMOOTH_BONDS: f64 = 3.5;
+                let rmax = (0..3)
+                    .filter(|&a| cell.pbc[a])
+                    .map(|a| 0.49 * cell.heights()[a])
+                    .fold(f64::INFINITY, f64::min);
+                let score: Vec<f32> = par
+                    .map_chunks(members.len(), |s, e| {
+                        let mut v = Vec::with_capacity(off[e] - off[s]);
+                        let mut near = Vec::new();
+                        let mut sum = Vec::new();
+                        for (m, &i) in members[s..e].iter().enumerate() {
+                            let (m, i) = (s + m, i as usize);
+                            let k = off[m + 1] - off[m];
+                            let sigma = SMOOTH_BONDS * f64::from(ptm[i].interatomic_distance);
+                            let r = (2.0 * sigma).min(rmax);
+                            // In the index's slot order, which a serial
+                            // counting sort fixes: the sum does not depend on
+                            // the thread count.
+                            index.within_point(positions[i], r, &mut near);
+                            sum.clear();
+                            sum.resize(k, 0.0f64);
+                            let mut w_sum = 0.0;
+                            for &(j, _, d2) in near.iter() {
+                                let j = j as usize;
+                                if slot[j] == u32::MAX
+                                    || cid[j] != cid[i]
+                                    || structure_of(j) != structure_of(i)
+                                {
+                                    continue;
+                                }
+                                let w = (-d2 / (2.0 * sigma * sigma)).exp();
+                                let o = off[slot[j] as usize];
+                                for (t, acc) in sum.iter_mut().enumerate() {
+                                    *acc += w * f64::from(raw[o + t]);
+                                }
+                                w_sum += w;
+                            }
+                            v.extend(sum.iter().map(|&x| (x / w_sum) as f32));
+                        }
+                        v
+                    })
+                    .concat();
+                drop(raw);
+                let smoothed = |j: usize, p: u32| -> f64 {
+                    let t = pieces_of[&cid[j]].binary_search(&p).unwrap();
+                    f64::from(score[off[slot[j] as usize] + t])
                 };
-                // Min-heap on (disorientation, atom, piece): a non-negative
+                // Min-heap on (smoothed disorientation, atom, piece): a non-negative
                 // f64's bits order as the value, and the atom and piece break
                 // ties, so the result does not depend on the thread count.
                 let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(u64, u32, u32)>> =
@@ -613,11 +680,7 @@ pub fn segment(
                         .filter(|&j| owner[j] == u32::MAX && crosses(i, j, &qi))
                         .collect();
                     for j in near {
-                        let d = orient::disorientation(
-                            &smoothed(j),
-                            &pmean[&p],
-                            &groups[&structure_of(j)],
-                        );
+                        let d = smoothed(j, p);
                         heap.push(std::cmp::Reverse((d.max(0.0).to_bits(), j as u32, p)));
                     }
                 };

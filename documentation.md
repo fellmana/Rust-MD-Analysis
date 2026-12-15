@@ -712,15 +712,21 @@ acceptable misorientations cannot bridge two real grains:
    the lattice beside the boundary is distorted on one side, that side's
    pieces start back from it and the boundary lands inside that grain.
    `orientation` grows best match first: an atom bordering a piece joins the
-   one whose mean orientation its own (averaged over its first shell) is
-   nearest, so the boundary lands where the lattice turns. Use it for
-   low-angle boundaries, with `--threshold` below their misorientation. A run
-   that cuts a crystallite under `flood` prints a warning.
-   Orientation cannot tell a boundary from a local turn of the lattice as
-   large: where dislocations inside a grain turn it by a sizeable fraction of
-   the boundary's misorientation (a dislocation pair d apart by about b/d),
-   atoms there can go to the other grain. When the boundaries are known,
-   `--region` or `--grain-column` is exact. On the 128M-atom
+   one whose mean orientation is nearest its own, so the boundary lands where
+   the lattice turns. The comparison is averaged over the atoms around each
+   one (a Gaussian of 3.5 nearest-neighbour distances, about 10 Å in W). This
+   averages out PTM noise and the turn a dislocation gives the lattice beside
+   its line, which is opposite on its two sides; with a first-shell average,
+   atoms within about 13 Å of a line went to the other grain. It is several
+   times slower than `flood`, and a turn of the lattice narrower than about
+   2 nm is averaged with its surroundings. Use it for low-angle boundaries,
+   with `--threshold` below their misorientation. A run that cuts a
+   crystallite under `flood` prints a warning.
+   Orientation cannot tell a boundary from a turn of the lattice as large and
+   as wide: between the lines of a dislocation pair d apart the lattice is
+   turned by about b/d, and for d of a few nm atoms there can still go to the
+   other grain. When the boundaries are known, `--region` or `--grain-column`
+   is exact. On the 128M-atom
    W polycrystal (32 grains) a fixed 2° gave 24 grains, five of them two to
    five real grains 9–27° apart; 0.5° everywhere gave OVITO's 32, with
    matching sizes.
