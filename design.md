@@ -2198,6 +2198,16 @@ Three checks that need no reference lattice and no other code's answer, in `tool
 - **`plane_balance.py`.** Between two frames of one crystal whose lower part has not moved, the
   change of the atom count below the k-th gap between lattice planes is −Δ(V − I) below it. Atoms
   near a cut are split arbitrarily; their number bounds the comparison.
+- **`dxa_loops.py`.** Against a dislocation extraction (an OVITO DXA `.ca` file) of the same frame:
+  lines joined at shared ends into networks, unwrapped; each planar network is a disc holding
+  b·A/Ω atoms of extra or missing plane, and the census's interstitials and vacancies within 3 Å
+  of its plane, inside its outline, are counted against that, by loop radius (and per grain).
+  Non-planar tangles are summed, not scored. Where DXA puts several grains in one cluster, its
+  orientation is their average, sheared by several per cent; with the census's `grains.csv` each
+  line's Burgers vector is snapped to the nearest lattice vector of the grain the loop's defects
+  lie in. Open networks are closed through their free ends' centroid, a guess. It scores no
+  defect outside a loop and needs the extraction to be right, so it is a check on loops, not a
+  census.
 
 **Results** (error against the truth; FP = Frenkel pairs; `tests/ground_truth.rs` runs both
 generators with fixed seeds and fails if any kind's error under auto, global, local or partial
