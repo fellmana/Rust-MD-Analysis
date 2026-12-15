@@ -236,7 +236,9 @@ const COORD_LOW: usize = 11;
 const REGION_MIN: usize = 20;
 /// A region's radius (centre to its farthest defect atom) is at most this,
 /// in bonds; a larger cluster (a dislocation network) is counted atom by atom.
-const REGION_MAX: f64 = 30.0;
+/// At 30 a loop of 88 Å radius lost 28 % of its content (its disc's extra
+/// plane, counted atom by atom, is not seen); at 60 one of 144 Å is exact.
+const REGION_MAX: f64 = 60.0;
 /// The lattice atoms a region's lattice is fitted to lie between its radius
 /// plus these, in bonds; sites within its radius plus the first are its own.
 const SHELL_IN: f64 = 1.0;
@@ -274,7 +276,7 @@ const MERGE_ROUNDS: usize = 6;
 /// A merged region (a union of its clusters' spheres) spans at most this
 /// radius about its first sphere's centre, in bonds; each sphere is still at
 /// most [`REGION_MAX`].
-const SHAPE_MAX: f64 = 60.0;
+const SHAPE_MAX: f64 = 120.0;
 
 /// What is known about a grain beyond its atoms.
 pub(super) struct LocalInput<'a> {

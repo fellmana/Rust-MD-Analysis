@@ -1611,7 +1611,7 @@ The local census counts it without a lattice for the grain:
      counted atom by atom. (Refusing on the content alone, whatever the
      shell, lost a void whose sphere cut a neighbouring loop's plane: 66 of
      its vacancies on the 200 Å polycrystal ground truth.)
-   - regions that would share an atom merge transitively, up to 30 bonds and 6
+   - regions that would share an atom merge transitively, up to 60 bonds (`REGION_MAX`) and 6
      rounds;
    - a cluster whose union with the regions it meets is no region (too large,
      or a dislocation between them makes the union's shell incoherent) is a
@@ -2041,6 +2041,14 @@ Gaussian σ per component).
   −4 to +1.5 %, and −10 % at `COORD_MIN` 13. On the cut, V moves by −8 to +3 % and I, a small count
   held mostly by the network, by −16 to +50 %. Nothing marks a default as wrong.
 
+  `REGION_MAX` is now 60 bonds (and `SHAPE_MAX` 120): measured against loops of known content, 30
+  loses large loops. A single a/2⟨111⟩ interstitial loop of 88 Å radius loses 1170 of its 4187
+  interstitials at 30 bonds and is exact at 45; one of 98 Å loses 892 of 5298 at 30; one of 144 Å
+  is exact at 60. A loop whose rim is one cluster wider than a region is counted atom by atom, which
+  misses its disc's extra plane. `a_loop_wider_than_thirty_bonds_is_counted_as_one_region`
+  (ignored; release only) pins the 98 Å loop. The cost is a larger census for the few large
+  features: the 144 Å loop's region holds 0.9M atoms.
+
 - *Vacancy clusters (voids).* A compact void of 15 vacancies (a site, its first and second shells) in a
   periodic 20³ W block, and voids of 55, 89 and 169, are exact under all three references at σ = 0.05
   and 0.10 Å with the cavity test (§16.2). The domain rule alone gives 0, 15, 12 and 0: it keeps the
@@ -2214,8 +2222,9 @@ generators with fixed seeds and fails if any kind's error under auto, global, lo
 grows). On the regenerated blocks (vacancy-loop window fixed) `auto` is exact on every one the tests
 build: BCC free, periodic, bent 3° (counted against a bent lattice) and 3.5M-atom crowded; FCC,
 Frank loops, HEA and HCP; and every interior feature of a 4-grain bent polycrystal under
-`--segment`. Local is exact on all but the FCC block (+5 V in one vacancy loop) and the
-polycrystal (−3 I in one loop, 3 interstitials at no feature). The table below predates the fix,
+`--segment`. Local is exact on all but the FCC block (+5 V in one vacancy loop); on the
+polycrystal it lost 3 I in one loop and put 3 interstitials at no feature until `REGION_MAX` was
+raised to 60 bonds, and is now exact on every interior feature. The table below predates the fix,
 and its loop errors include the generator's:
 
 | case | global | local |
@@ -2408,7 +2417,7 @@ failed clusters it takes in, each kept whole (a loop whose rim is several cluste
 round them, its plane inside; splitting a union back into its raw clusters leaves such planes
 between the balls and loses 90 I on the substrate). Its sites lie within SHELL_IN bonds of a part,
 its shell between SHELL_IN and SHELL_OUT of the parts; each part is at most `max_r`, the whole at
-most 60 bonds about its first part (`SHAPE_MAX`), and along each periodic axis it spans less than
+most 120 bonds about its first part (`SHAPE_MAX`), and along each periodic axis it spans less than
 the box with its shell (it may reach past half the box from its centre: its atoms are gathered
 part by part, and an atom two parts place at different images refuses it). Such a region must
 also be whole, as a join: its shell full (counted, not reckoned from a sphere's volume, and first

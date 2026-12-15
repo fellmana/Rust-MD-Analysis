@@ -749,6 +749,53 @@ fn large_crowded_loops_are_counted_on_strained_shells() {
     check(&v, &["auto", "local"], &[]);
 }
 
+/// One a/2<111> interstitial loop of about 98 A radius (35 bonds), with
+/// point defects (1.8M atoms): its rim is one cluster wider than the 30
+/// bonds a region was limited to, so local counted it atom by atom and lost
+/// 892 of its 5298 interstitials. A region now grows to 60 bonds (about
+/// 165 A in W), so local counts the loop's whole disc and is exact, as is
+/// auto. About a minute in a release build.
+#[test]
+#[ignore = "expensive (1.8M atoms): run with --release --include-ignored"]
+fn a_loop_wider_than_thirty_bonds_is_counted_as_one_region() {
+    if cfg!(debug_assertions) || !runnable() {
+        eprintln!("skipping: a release build only");
+        return;
+    }
+    let v = score(
+        "wide_loop",
+        &[
+            "--cells",
+            "96",
+            "--loops",
+            "1",
+            "--loop-radius",
+            "30",
+            "32",
+            "--loop-types",
+            "111",
+            "--voids",
+            "0",
+            "--vacancies",
+            "10",
+            "--divacancies",
+            "0",
+            "--dumbbells",
+            "10",
+            "--close",
+            "0",
+            "--gap",
+            "8",
+            "--sigma",
+            "0.045",
+            "--seed",
+            "11",
+        ],
+        &[("auto", ""), ("local", "--reference local")],
+    );
+    check(&v, &["auto", "local"], &[]);
+}
+
 /// Massively overlapping cascades (research data, not distributed;
 /// `RMDA_CASCADE_DIR`: one LAMMPS data file `data.lastframe-*` per metal,
 /// potential and run, each a periodic single crystal of whole cells that kept

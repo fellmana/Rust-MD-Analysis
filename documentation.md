@@ -908,8 +908,8 @@ lattice for the whole grain is needed:
   coincide share one: a dumbbell is one interstitial.
 - Empty sites are looked for in the first two shells of those atoms. They need
   no atom within 0.7 bonds and join under the same domain rule as the census.
-- Clusters of off-lattice atoms (at least 20 bulk-coordinated ones, up to
-  30 bonds across) are counted whole. All atoms inside, including the
+- Clusters of off-lattice atoms (at least 20 bulk-coordinated ones, of
+  radius up to 60 bonds) are counted whole. All atoms inside, including the
   perfect-looking extra plane inside a dislocation loop, are counted against
   one lattice fitted to the coherent shell around the cluster. Overlapping
   clusters merge when their union can be counted the same way; otherwise the
@@ -3226,7 +3226,7 @@ them weekly and by hand (the `slow` job). They are:
 
 | Ignored tests | What they confirm |
 |---|---|
-| `crates/rmda-cli/tests/ground_truth.rs` | the defect census against synthetic BCC, FCC, HCP and HEA blocks of 10⁵–10⁶ atoms with known loops, voids and point defects (needs python3 with numpy), `auto` exact on each; a bent block (`auto` counts it on a bent lattice); a segmented 4-grain polycrystal (`tools/gen_poly_ground_truth.py`, also needs scipy); the 3.5M-atom crowded-loop block |
+| `crates/rmda-cli/tests/ground_truth.rs` | the defect census against synthetic BCC, FCC, HCP and HEA blocks of 10⁵–10⁶ atoms with known loops, voids and point defects (needs python3 with numpy), `auto` exact on each; a bent block (`auto` counts it on a bent lattice); a segmented 4-grain polycrystal (`tools/gen_poly_ground_truth.py`, also needs scipy); the 3.5M-atom crowded-loop block; a single 98 Å loop, wider than a region was once allowed (1.8M atoms) |
 | `crates/rmda-cli/tests/poly3.rs` | the three-lattice polycrystal series and self-image seams |
 | `cna_2m_is_thread_count_independent`, `cna_scale_2m`, `cna_scale_16m` | CNA determinism and scale at 2M and 16M atoms |
 | `emit_100k_xyz`, `emit_10m_xyz` | XYZ writer at 100k and 10M atoms (fixtures for OVITO captures and benchmarks) |
