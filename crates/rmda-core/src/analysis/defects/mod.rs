@@ -2172,8 +2172,9 @@ fn with_box_candidates(
 /// of sites) as vacancies or interstitials, and V - I is then off by exactly
 /// one plane. The crystal that conserves the atoms is the one they were cut
 /// from (atoms are not created or lost in a periodic box). Tried: per
-/// axis the 16 most voted loop translations and every box candidate
-/// ([`with_box_candidates`], no votes). Returns the
+/// axis the 16 most voted loop translations and every one within 1.5
+/// cells of the box's own count ([`with_box_candidates`]), whatever its
+/// votes. Returns the
 /// translations and their lattice's sites minus `n_atoms`; `None` where any
 /// axis has no candidate.
 /// Of an axis's candidate translations (cell counts, with votes), the one
@@ -2217,17 +2218,30 @@ fn conserving_translations(
     n_basis: usize,
     n_atoms: usize,
 ) -> Option<([Coord3; 3], i64)> {
-    // The loops' most voted translations per axis, and always the box's
-    // own counts (no votes): a dense network of loops gives every axis many
-    // walk translations, and a box candidate ranked after them was never
-    // tried, though it is the crystal the atoms were cut from.
+    // The loops' most voted translations per axis, and always those within
+    // a cell and a half of the box's own counts, whatever their votes: a
+    // dense network of loops gives every axis hundreds of walk translations,
+    // and the crystal the atoms were cut from, which few walks give, ranks
+    // far down among them.
     const TOP: usize = 16;
-    let pick = |c: &[(Coord3, usize)]| -> Vec<(Coord3, usize)> {
-        let mut v: Vec<(Coord3, usize)> = c.iter().filter(|x| x.1 > 0).take(TOP).copied().collect();
-        v.extend(c.iter().filter(|x| x.1 == 0).copied());
+    const NEAR_BOX: f64 = 1.5;
+    let near_box = |d: usize, c: &Coord3| {
+        let n0 = unstrained[d];
+        n0.iter().all(|x| x.is_finite())
+            && (0..3).map(|k| (c[k] - n0[k]).powi(2)).sum::<f64>().sqrt() <= NEAR_BOX
+    };
+    let pick = |d: usize| -> Vec<(Coord3, usize)> {
+        let c = &cands[d];
+        let mut v: Vec<(Coord3, usize)> = c.iter().take(TOP).copied().collect();
+        v.extend(
+            c.iter()
+                .skip(TOP)
+                .filter(|x| x.1 == 0 || near_box(d, &x.0))
+                .copied(),
+        );
         v
     };
-    let cands = [pick(&cands[0]), pick(&cands[1]), pick(&cands[2])];
+    let cands = [pick(0), pick(1), pick(2)];
     let strain = |d: usize, c: &Coord3| -> f64 {
         let n0 = unstrained[d];
         if n0.iter().any(|x| !x.is_finite()) {
@@ -2401,6 +2415,29 @@ mod tests {
             })
             .collect();
         x.sort_by(|a, b| b.1.cmp(&a.1));
+        let y = vec![([0.0, 40.0, 0.0], 12)];
+        let z = vec![([0.0, 0.0, 40.0], 12)];
+        let unstrained = [[40.02, 0.01, -0.01], [0.0, 39.99, 0.0], [0.0, 0.01, 40.01]];
+        let c = with_box_candidates(&[x, y, z], &unstrained);
+        let (t, d) = conserving_translations(&c, &unstrained, 2, 128_000).unwrap();
+        assert_eq!(
+            (t, d),
+            ([[40.0, 0.0, 0.0], [0.0, 40.0, 0.0], [0.0, 0.0, 40.0]], 0)
+        );
+    }
+
+    #[test]
+    fn the_crystals_own_translation_is_tried_however_few_walks_give_it() {
+        // As above, but a few walks do give the crystal's 40 cells: it is a
+        // loop candidate with 1 vote, ranked after 20 others, not a box
+        // candidate with none.
+        let mut x: Vec<(Coord3, usize)> = (1..=20)
+            .map(|k| {
+                let h = 0.5 * k as f64;
+                ([40.0 + h, h.rem_euclid(1.0), -h.rem_euclid(1.0)], 30 - k)
+            })
+            .collect();
+        x.push(([40.0, 0.0, 0.0], 1));
         let y = vec![([0.0, 40.0, 0.0], 12)];
         let z = vec![([0.0, 0.0, 40.0], 12)];
         let unstrained = [[40.02, 0.01, -0.01], [0.0, 39.99, 0.0], [0.0, 0.01, 40.01]];

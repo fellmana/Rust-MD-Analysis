@@ -1742,10 +1742,11 @@ counted locally, which cannot see planes stored across a periodic box. `auto` no
    against the unstrained lattice, then votes. Before, only walk candidates were tried, and Ti-tabgap-2
    (70 cells along x, every walk reading 69 at 1.4 % strain) fell back; all 75 cascade frames now
    conserve. When the loops agree but their lattice does not hold the atoms, the box candidates are
-   tried too. Per axis the 16 most voted walk translations are tried, and the box candidates always:
-   in a dense loop network nearly every walk crosses a different set of loops' planes, so an axis
-   has many walk translations, none the crystal's own, and only the 8 most voted were tried before,
-   which left the box candidates (no votes) out. When none holds the atoms, stderr lists the
+   tried too. Per axis the 16 most voted walk translations are tried, and always every translation
+   within 1.5 cells of the box's own count, whatever its votes: in a dense loop network nearly every
+   walk crosses a different set of loops' planes, so an axis has hundreds of walk translations, and
+   the crystal's own, which few walks give, ranks far down among them (only the 8 most voted were
+   tried before). When none holds the atoms, stderr lists the
    candidates per axis, the box in the unstrained lattice's cells and the nearest's site excess.
 2. **Phase split** (`defects/phase.rs`). The grain's lattice atoms are joined over their bonds; a
    piece of at least max(50, 0.5 % of the atoms) of which half sit more than 0.35 bond off the main
