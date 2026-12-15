@@ -1213,6 +1213,14 @@ fn one_grain(
                     }
                     Some((p, d)) if d != 0 => {
                         translations = p.map(Some);
+                        eprintln!(
+                            "defects: grain {g}: candidate translations along x, y, z: {}, {}, {} \
+                             (box in unstrained cells {:.2?}); the nearest holds {d:+} sites",
+                            cands[0].len(),
+                            cands[1].len(),
+                            cands[2].len(),
+                            unstrained
+                        );
                         "no translation gives the box as many lattice sites as atoms; \
                          snapping to the nearest"
                     }
@@ -2163,7 +2171,9 @@ fn with_box_candidates(
 /// atoms were cut from: counting against it books a whole plane (thousands
 /// of sites) as vacancies or interstitials, and V - I is then off by exactly
 /// one plane. The crystal that conserves the atoms is the one they were cut
-/// from (atoms are not created or lost in a periodic box). Returns the
+/// from (atoms are not created or lost in a periodic box). Tried: per
+/// axis the 16 most voted loop translations and every box candidate
+/// ([`with_box_candidates`], no votes). Returns the
 /// translations and their lattice's sites minus `n_atoms`; `None` where any
 /// axis has no candidate.
 /// Of an axis's candidate translations (cell counts, with votes), the one
@@ -2207,7 +2217,17 @@ fn conserving_translations(
     n_basis: usize,
     n_atoms: usize,
 ) -> Option<([Coord3; 3], i64)> {
-    const TOP: usize = 8;
+    // The loops' most voted translations per axis, and always the box's
+    // own counts (no votes): a dense network of loops gives every axis many
+    // walk translations, and a box candidate ranked after them was never
+    // tried, though it is the crystal the atoms were cut from.
+    const TOP: usize = 16;
+    let pick = |c: &[(Coord3, usize)]| -> Vec<(Coord3, usize)> {
+        let mut v: Vec<(Coord3, usize)> = c.iter().filter(|x| x.1 > 0).take(TOP).copied().collect();
+        v.extend(c.iter().filter(|x| x.1 == 0).copied());
+        v
+    };
+    let cands = [pick(&cands[0]), pick(&cands[1]), pick(&cands[2])];
     let strain = |d: usize, c: &Coord3| -> f64 {
         let n0 = unstrained[d];
         if n0.iter().any(|x| !x.is_finite()) {
@@ -2216,9 +2236,9 @@ fn conserving_translations(
         ((0..3).map(|k| (c[k] - n0[k]).powi(2)).sum::<f64>()).sqrt()
     };
     let mut best: Option<(i64, f64, usize, [Coord3; 3])> = None;
-    for a in cands[0].iter().take(TOP) {
-        for b in cands[1].iter().take(TOP) {
-            for c in cands[2].iter().take(TOP) {
+    for a in &cands[0] {
+        for b in &cands[1] {
+            for c in &cands[2] {
                 let det = Mat3 { m: [a.0, b.0, c.0] }.det().abs();
                 let diff = (det * n_basis as f64).round() as i64 - n_atoms as i64;
                 let votes = a.1 + b.1 + c.1;
@@ -2365,6 +2385,30 @@ mod tests {
         // An axis without loops: nothing to choose.
         assert!(
             conserving_translations(&[vec![], y.clone(), z.clone()], &none, 4, 500_000).is_none()
+        );
+    }
+
+    #[test]
+    fn the_box_candidate_is_tried_however_many_translations_the_loops_give() {
+        // BCC, 2 sites per cell, 40 x 40 x 40 = 128000 sites. A network of
+        // loops gives every x walk a different count, each a Burgers vector
+        // a/2<111> or more off the crystal's 40 cells: more loop candidates
+        // than are tried, none holding the atoms. The box's own count does.
+        let mut x: Vec<(Coord3, usize)> = (1..=20)
+            .map(|k| {
+                let h = 0.5 * k as f64;
+                ([40.0 + h, h.rem_euclid(1.0), -h.rem_euclid(1.0)], 30 - k)
+            })
+            .collect();
+        x.sort_by(|a, b| b.1.cmp(&a.1));
+        let y = vec![([0.0, 40.0, 0.0], 12)];
+        let z = vec![([0.0, 0.0, 40.0], 12)];
+        let unstrained = [[40.02, 0.01, -0.01], [0.0, 39.99, 0.0], [0.0, 0.01, 40.01]];
+        let c = with_box_candidates(&[x, y, z], &unstrained);
+        let (t, d) = conserving_translations(&c, &unstrained, 2, 128_000).unwrap();
+        assert_eq!(
+            (t, d),
+            ([[40.0, 0.0, 0.0], [0.0, 40.0, 0.0], [0.0, 0.0, 40.0]], 0)
         );
     }
 
