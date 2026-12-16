@@ -1092,7 +1092,8 @@ scale to 10⁸ atoms, and it stays close to OVITO's semantics.
    threshold of each other join again in step 3. The count is `segment_crystallites_split`.
 
    **Regrowth order** (`SegConfig::regrow`, `--regrow`, `--seg-regrow`). The breadth-first regrowth
-   (`Regrow::Flood`, the default) decides which piece an atom joins by which front reaches it first;
+   (`Regrow::Flood`, the default of `SegConfig` and `rmda segment`; `rmda defects` uses
+   `Regrow::Orientation`) decides which piece an atom joins by which front reaches it first;
    orientation only gates the bonds (θ_core). A low-angle boundary spreads its turn over its
    dislocation network, so every bond across it passes θ_core and the boundary lands where the fronts
    meet. Where one side is distorted next to the boundary (a dislocation network's strain), the probe

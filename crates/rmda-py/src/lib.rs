@@ -603,7 +603,7 @@ fn apply_step(py: Python, f: &Frame, name: &str, kw: &HashMap<String, Kw>) -> Py
             &kw_str(kw, "local_merge", "union")?,
             None,
             kw_bool(kw, "resolve_ambiguous", false)?,
-            &kw_str(kw, "seg_regrow", "flood")?,
+            &kw_str(kw, "seg_regrow", "orientation")?,
             &kw_str(kw, "seg_stacking_faults", "merge")?,
         ),
         "grain_boundaries" => grain_boundaries(
@@ -3070,7 +3070,7 @@ fn defects_dict<'py>(
                     patch_size = None, cluster_cutoff = None, dhcp = false,
                     seg_mode = "crystallite", ptm_order = None, ws_reference = None,
                     ws_affine = "off", antisites = false, local_merge = "union",
-                    tracker = None, resolve_ambiguous = false, seg_regrow = "flood",
+                    tracker = None, resolve_ambiguous = false, seg_regrow = "orientation",
                     seg_stacking_faults = "merge"))]
 fn defects_py(
     py: Python,

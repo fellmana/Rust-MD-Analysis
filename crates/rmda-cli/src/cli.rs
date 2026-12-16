@@ -857,9 +857,11 @@ pub(crate) enum Cmd {
         #[arg(long, value_enum, default_value_t = SegModeArg::Crystallite)]
         seg_mode: SegModeArg,
         /// Segmentation: how a crystallite cut by the split step is grown back
-        /// (see `rmda segment --regrow`). Use `orientation` for low-angle
-        /// boundaries.
-        #[arg(long, value_enum, default_value_t = RegrowArg::Flood)]
+        /// (see `rmda segment --regrow`). `orientation`, the default here (not
+        /// `rmda segment`'s `flood`), places a low-angle boundary where the
+        /// lattice turns: a misplaced one leaves part of a grain counted
+        /// against its neighbour's lattice. `flood` is faster.
+        #[arg(long, value_enum, default_value_t = RegrowArg::Orientation)]
         seg_regrow: RegrowArg,
         /// PTM neighbour order: `distance`, or `voronoi` as OVITO. Default:
         /// `voronoi` with `--segment --seg-mode auto`, else `distance`.

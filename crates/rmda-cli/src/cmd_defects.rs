@@ -1144,7 +1144,9 @@ pub(crate) fn settings_signature(a: &DefectsArgs) -> String {
         Some(w) => format!(" ws_reference={:?} ws_affine={}", w.path, w.affine.label()),
         None => String::new(),
     } + if a.antisites { " antisites=true" } else { "" }
-        // Only when on, so a default run's signature is unchanged.
+        // Only for orientation, so a flood run keeps the signature runs had
+        // when flood was the default, and a series resumed from one of those
+        // under the new default starts over.
         + match &a.segment {
             Some(s) if s.regrow == rmda_core::analysis::grain_seg::Regrow::Orientation => {
                 " seg_regrow=orientation"
