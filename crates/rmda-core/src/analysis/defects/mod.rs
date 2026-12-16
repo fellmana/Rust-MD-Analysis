@@ -1951,7 +1951,9 @@ struct Misfit {
 /// offset of a voxel's lattice atoms from their nearest sites. Damage moves
 /// atoms at random and averages out in a voxel; a reference that does not
 /// follow the crystal moves them all alike. Voxels of `size` with 30 or more
-/// sampled atoms count (at most two million sampled).
+/// sampled atoms count (every atom up to two million, then every k-th: at
+/// most four million). With no such voxel nothing is measured: every field
+/// is NaN, which every limit refuses.
 ///
 /// A dislocation moves the crystal on one side of its slip plane by up to
 /// half its Burgers vector, along it: one lattice still counts such a grain
@@ -2006,9 +2008,9 @@ fn misfit(
     }
     if n == 0 {
         return Misfit {
-            mean: 0.0,
-            unslipped: 0.0,
-            far: 0.0,
+            mean: f64::NAN,
+            unslipped: f64::NAN,
+            far: f64::NAN,
         };
     }
     Misfit {
@@ -2409,24 +2411,6 @@ fn with_box_candidates(
     out
 }
 
-/// For a grain that is the whole periodic box, where loops round the box
-/// disagree (a dislocation spans it) or agree on a lattice that does not
-/// hold the atoms: the candidate translations whose lattice holds as many
-/// sites as there are atoms, `|det N| * basis` sites, closest to `n_atoms`;
-/// ties to the least strain against the unstrained lattice (`unstrained`,
-/// the box in its cell coordinates), then to the most votes. A box-spanning
-/// dislocation bounds a strip of extra or missing plane, so going round the
-/// box on one side of it crosses one plane more than on the other. The
-/// majority side is whichever the strip covers most of, not the crystal the
-/// atoms were cut from: counting against it books a whole plane (thousands
-/// of sites) as vacancies or interstitials, and V - I is then off by exactly
-/// one plane. The crystal that conserves the atoms is the one they were cut
-/// from (atoms are not created or lost in a periodic box). Tried: per
-/// axis the 16 most voted loop translations and every one within 1.5
-/// cells of the box's own count ([`with_box_candidates`]), whatever its
-/// votes. Returns the
-/// translations and their lattice's sites minus `n_atoms`; `None` where any
-/// axis has no candidate.
 /// Of an axis's candidate translations (cell counts, with votes), the one
 /// nearest `unstrained` (the box vector in the grain's unsnapped lattice);
 /// votes break ties to 0.01 cell. For a grain that is not the whole box,
@@ -2462,6 +2446,24 @@ fn nearest_translation(cands: &[(Coord3, usize)], unstrained: &Coord3) -> Option
         .map(|c| c.0)
 }
 
+/// For a grain that is the whole periodic box, where loops round the box
+/// disagree (a dislocation spans it) or agree on a lattice that does not
+/// hold the atoms: the candidate translations whose lattice holds as many
+/// sites as there are atoms, `|det N| * basis` sites, closest to `n_atoms`;
+/// ties to the least strain against the unstrained lattice (`unstrained`,
+/// the box in its cell coordinates), then to the most votes. A box-spanning
+/// dislocation bounds a strip of extra or missing plane, so going round the
+/// box on one side of it crosses one plane more than on the other. The
+/// majority side is whichever the strip covers most of, not the crystal the
+/// atoms were cut from: counting against it books a whole plane (thousands
+/// of sites) as vacancies or interstitials, and V - I is then off by exactly
+/// one plane. The crystal that conserves the atoms is the one they were cut
+/// from (atoms are not created or lost in a periodic box). Tried: per
+/// axis the 16 most voted loop translations and every one within 1.5
+/// cells of the box's own count ([`with_box_candidates`]), whatever its
+/// votes. Returns the
+/// translations and their lattice's sites minus `n_atoms`; `None` where any
+/// axis has no candidate.
 fn conserving_translations(
     cands: &[Vec<(Coord3, usize)>; 3],
     unstrained: &[Coord3; 3],

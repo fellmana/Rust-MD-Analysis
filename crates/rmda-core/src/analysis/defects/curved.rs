@@ -71,7 +71,7 @@ impl Factor {
 /// uniform strain along a wrapped axis (the share of a dislocation pair
 /// threading the grain, up to half a Burgers vector across the box) is no
 /// periodic field: it is left to the snapped lattice, as for a threaded
-/// grain counted on one lattice, and reported as `ramp`.
+/// grain counted on one lattice (its size is `ramp`).
 #[derive(Debug, Clone)]
 pub struct PeriodicField {
     origin: Coord3,
@@ -381,7 +381,7 @@ impl<F: Field> CurvedLattice<F> {
         Self { global, field }
     }
 
-    /// The undeformed point `X` with `X + u(X) = x` (two fixed-point steps;
+    /// The undeformed point `X` with `X + u(X) = x` (three fixed-point steps;
     /// `|∇u|` is a few 1e-2 at most where this is used).
     #[inline]
     fn undeform(&self, x: Coord3) -> Coord3 {
