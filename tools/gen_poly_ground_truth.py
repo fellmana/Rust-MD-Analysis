@@ -15,6 +15,11 @@ grain's Voronoi cell is cut by a boundary, its content unknown, and marked
 on it, and reports the defects in the census's boundary class apart from
 the spurious interior ones.
 
+With `--misorient DEG`, every odd grain takes the orientation of the grain
+before it turned by DEG about a random axis, so the pair meets at a
+low-angle boundary (sharp and unrelaxed, as every boundary here is): a test
+of whether segmentation tells two grains a few degrees apart from one.
+
 Usage:
   tools/gen_poly_ground_truth.py OUT.xyz --grains 6 --box 160 --seed 1 \\
       -- --loops 6 --voids 2 --vacancies 20 --divacancies 6 --dumbbells 10 \\
@@ -60,7 +65,8 @@ def read_block(path: Path):
     rows = [l.split() for l in lines[2 : 2 + n]]
     species = [r[0] for r in rows]
     pos = np.array([[float(r[1]), float(r[2]), float(r[3])] for r in rows])
-    return species, pos
+    owner = np.array([int(r[5]) if len(r) > 5 else -1 for r in rows])
+    return species, pos, owner
 
 
 def cell_depth(x: np.ndarray, g: int, seeds: np.ndarray, box: np.ndarray) -> np.ndarray:
@@ -106,6 +112,14 @@ def main(argv=None) -> int:
                     help="seeds at random, or on the sites of a BCC (2 grains) or FCC (4 grains) "
                          "cell, jittered by --jitter: large cells with room for features")
     ap.add_argument("--jitter", type=float, default=10.0, help="seed jitter for bcc/fcc layouts, A")
+    ap.add_argument("--threading", type=int, default=0,
+                    help="large loops per grain whose rim passes through the grain's seed, of "
+                         "the grain's own size: cut by its boundaries, the rim is a dislocation "
+                         "line threading the grain. Their content inside the grain, more than 3 "
+                         "bonds from its boundary, is the truth (`clip`)")
+    ap.add_argument("--misorient", type=float, default=0.0,
+                    help="degrees: each odd grain is the grain before it turned by this about a "
+                         "random axis (a low-angle boundary between them)")
     args = ap.parse_args(argv)
 
     rng = np.random.default_rng(args.seed)
@@ -129,6 +143,17 @@ def main(argv=None) -> int:
         d = np.linalg.norm(min_image(grid[owner == g] - seeds[g], box), axis=1)
         reach[g] = d.max() if len(d) else 0.0
 
+    rots = []
+    for g in range(args.grains):
+        if args.misorient and g % 2 == 1:
+            ax = rng.normal(size=3)
+            ax /= np.linalg.norm(ax)
+            t = math.radians(args.misorient)
+            k = np.array([[0, -ax[2], ax[1]], [ax[2], 0, -ax[0]], [-ax[1], ax[0], 0]])
+            turn = np.eye(3) + math.sin(t) * k + (1 - math.cos(t)) * k @ k
+            rots.append(turn @ rots[g - 1])
+        else:
+            rots.append(random_rotation(rng))
     all_pos, all_spec, all_grain, feats = [], [], [], []
     nn = None
     meta0 = None
@@ -145,6 +170,8 @@ def main(argv=None) -> int:
             cmd = [sys.executable, str(HERE / "gen_ground_truth.py"), str(blk), "--structure", args.structure,
                    "--cells", str(cells), "--seed", str(args.seed * 1000 + g), "--sigma", "0",
                    "--within", f"{max(inr - 6.0, 10.0):.2f}", *passthrough]
+            if args.threading:
+                cmd += ["--through", str(args.threading), "--through-radius", f"{inr:.2f}", "--owner"]
             p = subprocess.run(cmd, capture_output=True, text=True)
             if p.returncode != 0:
                 sys.stderr.write(p.stderr)
@@ -152,9 +179,9 @@ def main(argv=None) -> int:
             truth = json.loads(blk.with_suffix(".truth.json").read_text())
             meta0 = meta0 or truth
             nn = truth["nn"]
-            spec, pos = read_block(blk)
+            spec, pos, owner = read_block(blk)
             centre = truth["offset"] + np.array(truth["lengths"]) / 2
-            rot = random_rotation(rng)
+            rot = rots[g]
             rel = (pos - centre) @ rot.T
             p_box = np.mod(rel + seeds[g], box)
             _, own = tree.query(p_box)
@@ -165,13 +192,34 @@ def main(argv=None) -> int:
             all_pos.append(p_box[keep])
             all_spec += [s for s, k in zip(spec, keep) if k]
             all_grain.append(np.full(keep.sum(), g))
-            for f in truth["features"]:
+            depth_atoms = None
+            for fi, f in enumerate(truth["features"]):
+                if f.get("through"):
+                    # Content inside this grain, deeper than 3 bonds.
+                    if depth_atoms is None:
+                        depth_atoms = cell_depth(p_box[keep], g, seeds, box)
+                    if f["kind"] == "interstitial_loop":
+                        n_in = int(((owner[keep] == fi) & (depth_atoms > 3 * nn)).sum())
+                        f = dict(f, interstitials=n_in)
+                    else:
+                        q = np.array(f.get("removed", np.zeros((0, 3)))).reshape(-1, 3)
+                        qrel = (q - centre) @ rot.T
+                        qb = np.mod(qrel + seeds[g], box)
+                        ok = (tree.query(qb)[1] == g) & np.all(np.abs(qrel) < box / 2, axis=1)
+                        n_in = int((ok & (cell_depth(qb, g, seeds, box) > 3 * nn)).sum())
+                        f = dict(f, vacancies=n_in)
+                    f.pop("removed", None)
+                    crel = (np.array(f["centre"]) - centre) @ rot.T
+                    feats.append(dict(f, centre=np.mod(crel + seeds[g], box).tolist(), grain=g,
+                                      normal=(np.array(f["normal"]) @ rot.T).tolist(), clip=True))
+                    continue
                 crel = (np.array(f["centre"]) - centre) @ rot.T
                 c = np.mod(crel + seeds[g], box)
                 depth = cell_depth(c[None, :], g, seeds, box)[0]
                 inside = (tree.query(c)[1] == g and depth > f["radius"] + 3 * nn
                           and np.all(np.abs(crel) + f["radius"] + 3 * nn < box / 2))
                 f2 = dict(f, centre=c.tolist(), grain=g)
+                f2.pop("removed", None)
                 if "normal" in f:
                     f2["normal"] = (np.array(f["normal"]) @ rot.T).tolist()
                 if not inside:
@@ -202,6 +250,8 @@ def main(argv=None) -> int:
         f"{len(pos)}\nLattice=\"{args.box} 0 0 0 {args.box} 0 0 0 {args.box}\" pbc=\"T T T\" "
         f"Properties=species:S:1:pos:R:3:id:I:1:true_grain:I:1\n{rows}\n")
     inc = [f for f in feats if not f.get("excluded")]
+    # Truth stays all features' content; a clipped loop's is its part inside
+    # its grain.
     totals = {"vacancies": sum(f["vacancies"] for f in inc), "interstitials": sum(f["interstitials"] for f in inc)}
     meta = {
         "structure": args.structure, "nn": nn, "a": meta0["a"], "c": meta0.get("c"), "species": meta0["species"],

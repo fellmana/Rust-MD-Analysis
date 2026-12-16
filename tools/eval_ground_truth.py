@@ -68,6 +68,49 @@ def assign(points: np.ndarray, centres: np.ndarray, radii: np.ndarray, bond: flo
     return np.where(d[np.arange(len(points)), best] <= 0.0, best, -1)
 
 
+def cell_depth(x: np.ndarray, g: int, seeds: np.ndarray, box: np.ndarray) -> np.ndarray:
+    """Depth of points `x` inside grain g's periodic Voronoi cell: the
+    distance to its nearest face (negative outside), as
+    gen_poly_ground_truth.py measures it."""
+    out = np.full(len(x), np.inf)
+    sg = seeds[g]
+    imgs = np.array(np.meshgrid([-1, 0, 1], [-1, 0, 1], [-1, 0, 1])).T.reshape(-1, 3)
+    dx = x - sg
+    dx = dx - box * np.round(dx / box) + sg
+    for h in range(len(seeds)):
+        for img in imgs:
+            if h == g and not img.any():
+                continue
+            n = seeds[h] + img * box - sg
+            ln = np.linalg.norm(n)
+            if ln == 0:
+                continue
+            n = n / ln
+            mid = sg + n * ln / 2
+            out = np.minimum(out, (mid - dx) @ n)
+    return out
+
+
+def assign_clipped(points: np.ndarray, feats: list, idx: list, truth: dict,
+                   box: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """For loops clipped to their grain (`clip`, gen_poly_ground_truth.py
+    --threading): such a loop shifts the grain round its plane by up to half
+    its Burgers vector, so a Wigner-Seitz count puts its content anywhere in
+    that lens; it is matched with every point more than 3 bonds deep in its
+    grain that no other feature holds (its content is the grain's
+    remainder). Returns that feature per point (-1: none), and whether a
+    point lies in such a grain within 3 bonds of its boundary (not scored:
+    the loop's content there is not known)."""
+    out = np.full(len(points), -1, dtype=int)
+    near = np.zeros(len(points), dtype=bool)
+    seeds = np.array(truth["seeds"])
+    for k in idx:
+        depth = cell_depth(points, feats[k]["grain"], seeds, box)
+        out[(depth > 3 * truth["nn"]) & (out < 0)] = k
+        near |= (depth > 0) & (depth <= 3 * truth["nn"])
+    return out, near
+
+
 def score(truth: dict, ddir: Path) -> dict:
     feats = truth["features"]
     centres = np.array([f["centre"] for f in feats])
@@ -76,24 +119,40 @@ def score(truth: dict, ddir: Path) -> dict:
     i = read_positions(ddir / "interstitials.xyz")
     bond = truth.get("nn", BOND)
     box = np.array(truth["lengths"]) if truth.get("periodic") and truth.get("poly") else None
-    av, ai = assign(v, centres, radii, bond, box), assign(i, centres, radii, bond, box)
-    # Polycrystals (gen_poly_ground_truth.py): features cut by a grain
-    # boundary are `excluded` (their content is not known), and spurious
-    # defects are split by the census's boundary class.
-    excluded = np.array([bool(f.get("excluded")) for f in feats] + [False])
     vb = read_columns(ddir / "vacancies.xyz", "boundary")[:, 0] if len(v) else np.zeros(0)
     ib = read_columns(ddir / "interstitials.xyz", "boundary")[:, 0] if len(i) else np.zeros(0)
     if len(vb) != len(v):
         vb = np.zeros(len(v))
     if len(ib) != len(i):
         ib = np.zeros(len(i))
+    clipped = [k for k, f in enumerate(feats) if f.get("clip")]
+    if clipped:
+        # Other features first, each only for the kind of defect it holds (a
+        # vacancy's sphere in a loop's lens holds the loop's interstitials);
+        # a clipped loop takes its grain's remainder.
+        def assign_all(p, pb, key):
+            rest = np.array([k for k, f in enumerate(feats) if not f.get("clip") and f[key] > 0], dtype=int)
+            a = assign(p, centres[rest], radii[rest], bond, box)
+            a = np.where(a >= 0, rest[np.maximum(a, 0)], -1)
+            ac, nc = assign_clipped(p, feats, clipped, truth, box)
+            a = np.where(a < 0, ac, a)
+            return a, nc & (a < 0) & (pb == 0)
+        (av, nv_), (ai, ni_) = assign_all(v, vb, "vacancies"), assign_all(i, ib, "interstitials")
+    else:
+        av, ai = assign(v, centres, radii, bond, box), assign(i, centres, radii, bond, box)
+        nv_, ni_ = np.zeros(len(v), bool), np.zeros(len(i), bool)
+    # Polycrystals (gen_poly_ground_truth.py): features cut by a grain
+    # boundary are `excluded` (their content is not known), and spurious
+    # defects are split by the census's boundary class.
+    excluded = np.array([bool(f.get("excluded")) for f in feats] + [False])
     by_kind: dict[str, dict] = {}
     exact = 0
     for k, f in enumerate(feats):
         if f.get("excluded"):
             continue
         fv, fi = int((av == k).sum()), int((ai == k).sum())
-        e = by_kind.setdefault(f["kind"], {"n": 0, "exact": 0, "dV": 0, "dI": 0, "absV": 0, "absI": 0,
+        kind = "threading_" + f["kind"] if f.get("clip") else f["kind"]
+        e = by_kind.setdefault(kind, {"n": 0, "exact": 0, "dV": 0, "dI": 0, "absV": 0, "absI": 0,
                                            "V": 0, "I": 0})
         e["n"] += 1
         e["V"] += f["vacancies"]
@@ -107,9 +166,11 @@ def score(truth: dict, ddir: Path) -> dict:
         exact += ok
     return {
         "V": len(v), "I": len(i),
-        "spurious_V": int(((av < 0) & (vb == 0)).sum()), "spurious_I": int(((ai < 0) & (ib == 0)).sum()),
-        "spurious_gb_V": int(((av < 0) & (vb != 0)).sum()), "spurious_gb_I": int(((ai < 0) & (ib != 0)).sum()),
-        "excluded_V": int(excluded[av].sum()), "excluded_I": int(excluded[ai].sum()),
+        "spurious_V": int(((av < 0) & (vb == 0) & ~nv_).sum()),
+        "spurious_I": int(((ai < 0) & (ib == 0) & ~ni_).sum()),
+        "spurious_gb_V": int(((av < 0) & (vb != 0) & ~nv_).sum()),
+        "spurious_gb_I": int(((ai < 0) & (ib != 0) & ~ni_).sum()),
+        "excluded_V": int(excluded[av].sum() + nv_.sum()), "excluded_I": int(excluded[ai].sum() + ni_.sum()),
         "features_exact": exact, "features": int((~excluded[:-1]).sum()), "by_kind": by_kind,
     }
 

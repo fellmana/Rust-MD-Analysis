@@ -113,6 +113,9 @@ class Block:
 # With --within: feature spheres must lie within this distance of the block's
 # centre (gen_poly_ground_truth.py keeps them inside one Voronoi grain).
 WITHIN = None
+# Through-loops (centre, normal, radius, b): other features keep clear of
+# their slab.
+THROUGH: list = []
 
 
 def place(rng, lengths, r: float, placed: list, gap: float, near=None):
@@ -142,7 +145,13 @@ def place(rng, lengths, r: float, placed: list, gap: float, near=None):
                 continue
         if WITHIN is not None and np.linalg.norm(c - lengths / 2) + r > WITHIN:
             continue
-        if all(np.linalg.norm(c - q) >= rr + r + gap for q, rr in placed):
+        clear = True
+        for q, nv, rr, bb in THROUGH:
+            d = c - q
+            hgt = d @ nv
+            if abs(hgt) < bb + r + gap and np.linalg.norm(d - hgt * nv) < rr + r + gap:
+                clear = False
+        if clear and all(np.linalg.norm(c - q) >= rr + r + gap for q, rr in placed):
             return c
     return None
 
@@ -184,6 +193,16 @@ def main(argv=None) -> int:
     ap.add_argument("--distortion", type=float, default=0.0,
                     help="static random displacement per atom, A (an HEA's size mismatch), on top "
                          "of --sigma")
+    ap.add_argument("--through", type=int, default=0,
+                    help="large loops (alternately interstitial and vacancy) whose rim passes "
+                         "through the block's centre, of radius --through-radius: cut by a grain's "
+                         "boundaries (gen_poly_ground_truth.py --threading), its rim is a "
+                         "dislocation line threading the grain")
+    ap.add_argument("--through-radius", type=float, default=60.0, help="A")
+    ap.add_argument("--owner", action="store_true",
+                    help="write an `owner` column (the loop an extra atom belongs to, -1 for "
+                         "none) and each vacancy loop's removed sites in the truth, so a "
+                         "loop's content inside any region can be counted")
     ap.add_argument("--periodic", action="store_true",
                     help="a periodic box of exactly N cells (no free surfaces, as in a bulk MD "
                          "frame): each loop's field is taken at its nearest image (its taper, "
@@ -212,8 +231,12 @@ def main(argv=None) -> int:
     # Loops: a disc of radius r normal to n (b parallel to n, pure prismatic)
     # whose plane lies midway between two lattice planes normal to n.
     fams = (args.loop_types or spec["loops"]).split(",")
-    for li in range(args.loops):
-        kind = "interstitial_loop" if li % 2 == 0 else "vacancy_loop"
+    # Through-loops first (when any), so the other features keep clear of
+    # their slabs.
+    order = list(range(args.loops, args.loops + args.through)) + list(range(args.loops))
+    for li in order:
+        through = li >= args.loops
+        kind = "interstitial_loop" if (li - args.loops * through) % 2 == 0 else "vacancy_loop"
         fam = fams[(li // 2) % len(fams)]
         if fam == "001" and args.structure in ("bcc", "fcc"):
             nvec = np.eye(3)[int(rng.integers(3))]
@@ -242,26 +265,41 @@ def main(argv=None) -> int:
             bmag, spacing = A, A / 2
         else:
             raise SystemExit(f"unknown loop type {fam} for {args.structure}")
-        r = float(rng.uniform(*args.loop_radius)) * A
-        c = place(rng, lengths, r + 2 * A, placed, args.gap)
-        if c is None:
-            print(f"loop {li}: no room", file=sys.stderr)
-            continue
+        if through:
+            # Rim through the block's centre: the centre one radius away,
+            # in the loop's plane.
+            r = args.through_radius
+            u = np.cross(nvec, rng.normal(size=3))
+            c = lengths / 2 + r * u / np.linalg.norm(u)
+        else:
+            r = float(rng.uniform(*args.loop_radius)) * A
+            c = place(rng, lengths, r + 2 * A, placed, args.gap)
+            if c is None:
+                print(f"loop {li}: no room", file=sys.stderr)
+                continue
         h = (math.floor(c @ nvec / spacing) + 0.5) * spacing
         c = c + (h - c @ nvec) * nvec
-        placed.append((c, r + 2 * A))
+        if through:
+            THROUGH.append((c, nvec, r, bmag + 2 * A))
+        else:
+            placed.append((c, r + 2 * A))
         loops.append({"kind": kind, "n": nvec, "b": bmag, "h": h, "spacing": spacing, "centre": c, "r": r, "id": len(truth),
-                      "frank": fam == "frank"})
+                      "frank": fam == "frank", "through": through})
         burgers = {"001": "a<001>", "111": "a/2<111>", "110": "a/2<110>", "c": "c[0001]",
                    "a": "a/3<11-20>", "frank": "a/3<111> (Frank)"}[fam]
         truth.append({"kind": kind, "burgers": burgers, "normal": nvec.round(4).tolist(),
                       "centre": c.tolist(), "radius": r, "vacancies": 0, "interstitials": 0})
+        if through:
+            truth[-1]["through"] = True
+            truth[-1]["height"] = h
+            truth[-1]["b"] = bmag
 
     def in_disc(lp: dict, p: np.ndarray) -> np.ndarray:
         d = p - lp["centre"]
         d = d - np.outer(d @ lp["n"], lp["n"])
         return np.einsum("ij,ij->i", d, d) < lp["r"] ** 2
 
+    removed: dict[int, np.ndarray] = {}
     for lp in loops:
         height = blk.pos @ lp["n"]
         disc = in_disc(lp, blk.pos)
@@ -278,6 +316,7 @@ def main(argv=None) -> int:
                 blk.keep[sel] = False
                 blk.taken[sel] = True
                 truth[lp["id"]]["vacancies"] = int(sel.sum())
+                removed[lp["id"]] = blk.pos[sel].copy()
             else:
                 sel = disc & (np.abs(height - (lp["h"] + 1.5 * d)) < 0.25 * d)
                 for p in blk.pos[sel] - 1.5 * d * lp["n"]:
@@ -296,6 +335,7 @@ def main(argv=None) -> int:
             blk.keep[sel] = False
             blk.taken[sel] = True
             truth[lp["id"]]["vacancies"] = int(sel.sum())
+            removed[lp["id"]] = blk.pos[sel].copy()
         else:
             # One extra period: the sites of the period above the disc plane,
             # moved down by b/2 (centred on the plane; the field then opens
@@ -306,7 +346,14 @@ def main(argv=None) -> int:
                 blk.extra_owner.append(lp["id"])
             truth[lp["id"]]["interstitials"] = int(sel.sum())
         # Sites near the disc are taken: no point defect lands in the core.
-        near = np.linalg.norm(blk.pos - lp["centre"], axis=1) < lp["r"] + 2 * A
+        if lp["through"]:
+            # A large loop: its slab and its rim only, not its whole sphere.
+            d = blk.pos - lp["centre"]
+            hgt = d @ lp["n"]
+            rad = np.linalg.norm(d - np.outer(hgt, lp["n"]), axis=1)
+            near = (np.abs(hgt) < lp["b"] + 2 * A) & (rad < lp["r"] + 2 * A)
+        else:
+            near = np.linalg.norm(blk.pos - lp["centre"], axis=1) < lp["r"] + 2 * A
         blk.taken |= near
 
     # Loops as placed (radius + 2 cells of core margin), for --close.
@@ -437,13 +484,18 @@ def main(argv=None) -> int:
         w = w * w * (3 - 2 * w)
         pos[sel] += (u * w)[:, None] * nv[None, :]
     # Bend about y: x-dependent rotation, angle `bend` across the block.
-    if args.bend:
+    def bend(q: np.ndarray) -> None:
         length = lengths[0]
         cx, cz = lengths[0] / 2, lengths[2] / 2
-        ang = np.radians(args.bend) * (pos[:, 0] - cx) / length
-        x, z = pos[:, 0] - cx, pos[:, 2] - cz
-        pos[:, 0] = cx + np.cos(ang) * x + np.sin(ang) * z
-        pos[:, 2] = cz - np.sin(ang) * x + np.cos(ang) * z
+        ang = np.radians(args.bend) * (q[:, 0] - cx) / length
+        x, z = q[:, 0] - cx, q[:, 2] - cz
+        q[:, 0] = cx + np.cos(ang) * x + np.sin(ang) * z
+        q[:, 2] = cz - np.sin(ang) * x + np.cos(ang) * z
+
+    if args.bend:
+        bend(pos)
+        for q in removed.values():
+            bend(q)
     pos += rng.normal(scale=args.sigma, size=pos.shape)
     # An alloy: species and static distortion drawn last (positions above
     # are the one-species block's, for the same seed).
@@ -463,13 +515,24 @@ def main(argv=None) -> int:
     box = lengths if args.periodic else lengths + 30.0
     pbc = "T T T" if args.periodic else "F F F"
     order = np.argsort(ids)
-    rows = "\n".join(
-        f"{names[sp]} {p[0]:.5f} {p[1]:.5f} {p[2]:.5f} {int(i)}"
-        for p, i, sp in zip(pos[order], ids[order], species[order])
-    )
+    if args.owner:
+        rows = "\n".join(
+            f"{names[sp]} {p[0]:.5f} {p[1]:.5f} {p[2]:.5f} {int(i)} {int(o)}"
+            for p, i, sp, o in zip(pos[order], ids[order], species[order], owner[order])
+        )
+        props = "species:S:1:pos:R:3:id:I:1:owner:I:1"
+        for k, q in removed.items():
+            q = q + offset
+            truth[k]["removed"] = (np.mod(q, lengths) if args.periodic else q).round(4).tolist()
+    else:
+        rows = "\n".join(
+            f"{names[sp]} {p[0]:.5f} {p[1]:.5f} {p[2]:.5f} {int(i)}"
+            for p, i, sp in zip(pos[order], ids[order], species[order])
+        )
+        props = "species:S:1:pos:R:3:id:I:1"
     args.out.write_text(
         f"{len(pos)}\nLattice=\"{box[0]} 0 0 0 {box[1]} 0 0 0 {box[2]}\" pbc=\"{pbc}\" "
-        f"Properties=species:S:1:pos:R:3:id:I:1\n{rows}\n"
+        f"Properties={props}\n{rows}\n"
     )
     for t in truth:
         t["centre"] = [x + offset for x in t["centre"]]
