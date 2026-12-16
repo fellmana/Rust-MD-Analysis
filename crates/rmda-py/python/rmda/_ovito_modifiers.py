@@ -136,6 +136,8 @@ class DefectsModifier(_RmdaModifier):
     seg_threshold = Float(2.0, label="Segmentation merge threshold (deg)")
     seg_min_size = Int(100, label="Segmentation minimum grain size")
     seg_mode = Enum("crystallite", "auto", label="Segmentation algorithm")
+    seg_regrow = Enum("flood", "orientation", label="Segmentation regrowth")
+    seg_stacking_faults = Enum("merge", "separate", label="Stacking faults and twins")
     dhcp = Bool(False, label="Identify double HCP")
     local_merge = Enum("union", "partial", label="Local census merge")
     resolve_ambiguous = Bool(False, label="Resolve ambiguous atoms")
@@ -171,6 +173,8 @@ class DefectsModifier(_RmdaModifier):
             cluster_cutoff=_opt(self.cluster_cutoff),
             dhcp=self.dhcp,
             seg_mode=self.seg_mode,
+            seg_regrow=self.seg_regrow,
+            seg_stacking_faults=self.seg_stacking_faults,
             ws_reference=ref,
             ws_affine=self.ws_affine,
             antisites=self.antisites,

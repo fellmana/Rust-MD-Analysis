@@ -739,6 +739,11 @@ def check_defects(rmda, rmda_bin: Path) -> None:
         ("regions", bcc_slab(10, 16, a, ((5, 5, 3, 0), (2, 7, 12, 1), (6, 3, 13, 0))),
          ["--region", mid, "--region", hi], {"regions": [mid, hi]}),
         ("segment", bcc_slab(10, 12, a, ((4, 4, 6, 0),)), ["--segment"], {"segment": True}),
+        ("segment-regrow", bcc_slab(10, 12, a, ((4, 4, 6, 0),)),
+         ["--segment", "--seg-regrow", "orientation", "--seg-stacking-faults", "separate",
+          "--seg-threshold", "5"],
+         {"segment": True, "seg_regrow": "orientation", "seg_stacking_faults": "separate",
+          "seg_threshold": 5.0}),
         ("patch", bcc_slab(12, 12, a, ((5, 5, 5, 0), (7, 2, 8, 1))),
          ["--reference", "patch", "--patch-size", "12"],
          {"reference": "patch", "patch_size": 12.0}),
@@ -899,6 +904,10 @@ def check_segment(rmda, rmda_bin: Path) -> None:
         ("segment/no-adopt", ["--no-adopt", "--threshold", "3", "--min-size", "50"],
          {"adopt": False, "threshold": 3.0, "min_size": 50}),
         ("segment/auto", ["--mode", "auto"], {"mode": "auto"}),
+        ("segment/regrow", ["--regrow", "orientation", "--min-bonds", "6",
+                            "--stacking-faults", "separate", "--threshold", "2"],
+         {"regrow": "orientation", "min_bonds": 6, "stacking_faults": "separate",
+          "threshold": 2.0}),
     ):
         cli = run_cli(rmda_bin, ["segment", str(src), *cli_args,
                                 "--table", str(table), "-o", str(out)])

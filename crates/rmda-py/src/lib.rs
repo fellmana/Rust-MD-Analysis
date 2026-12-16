@@ -38,7 +38,7 @@ use rmda_core::analysis::defects::frame::{
 };
 use rmda_core::analysis::defects::{self, DefectsConfig, ReferenceMode, Status};
 use rmda_core::analysis::grain_boundaries::GrainBoundaries;
-use rmda_core::analysis::grain_seg::{self, SegConfig, SegMode, Segmentation};
+use rmda_core::analysis::grain_seg::{self, Regrow, SegConfig, SegMode, Segmentation};
 use rmda_core::analysis::grain_track::Tracker;
 use rmda_core::analysis::grains::Grains;
 use rmda_core::analysis::ptm::{check, NeighbourOrder, Ptm};
@@ -576,6 +576,9 @@ fn apply_step(py: Python, f: &Frame, name: &str, kw: &HashMap<String, Kw>) -> Py
             &kw_str(kw, "mode", "crystallite")?,
             kw_opt_str(kw, "ptm_order")?.as_deref(),
             kw_bool(kw, "dhcp_merge_faults", false)?,
+            &kw_str(kw, "regrow", "flood")?,
+            kw_usize(kw, "min_bonds", 4)? as u32,
+            &kw_str(kw, "stacking_faults", "merge")?,
         ),
         "defects" => defects_py(
             py,
@@ -600,6 +603,8 @@ fn apply_step(py: Python, f: &Frame, name: &str, kw: &HashMap<String, Kw>) -> Py
             &kw_str(kw, "local_merge", "union")?,
             None,
             kw_bool(kw, "resolve_ambiguous", false)?,
+            &kw_str(kw, "seg_regrow", "flood")?,
+            &kw_str(kw, "seg_stacking_faults", "merge")?,
         ),
         "grain_boundaries" => grain_boundaries(
             py,
@@ -2252,6 +2257,30 @@ fn segment_scalars(d: &Bound<'_, PyDict>, s: &Segmentation) -> PyResult<()> {
 
 /// `mode` ("crystallite" | "auto") and `ptm_order` ("distance" | "voronoi",
 /// default voronoi for auto), as `--mode` / `--ptm-order` of the CLI.
+/// `regrow` (`--regrow`) and `stacking_faults` (`--stacking-faults`) of a
+/// segmentation, as the CLI spells them: (regrow, merge faults).
+fn seg_regrow_and_faults(regrow: &str, stacking_faults: &str) -> PyResult<(Regrow, bool)> {
+    let regrow = match regrow {
+        "flood" => Regrow::Flood,
+        "orientation" => Regrow::Orientation,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown regrow '{other}' (expected flood|orientation)"
+            )))
+        }
+    };
+    let merge = match stacking_faults {
+        "merge" => true,
+        "separate" => false,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown stacking_faults '{other}' (expected merge|separate)"
+            )))
+        }
+    };
+    Ok((regrow, merge))
+}
+
 fn seg_mode_and_order(mode: &str, ptm_order: Option<&str>) -> PyResult<(SegMode, NeighbourOrder)> {
     let mode = match mode {
         "crystallite" => SegMode::Crystallite,
@@ -2321,7 +2350,8 @@ fn segmentation_dict<'py>(py: Python<'py>, s: &Segmentation) -> PyResult<Bound<'
 #[pyfunction]
 #[pyo3(signature = (f, threshold = 5.0, core_angle = 2.0, min_size = 100, adopt = true,
                     rmsd_cutoff = 0.1, dhcp = false, mode = "crystallite", ptm_order = None,
-                    dhcp_merge_faults = false))]
+                    dhcp_merge_faults = false, regrow = "flood", min_bonds = 4,
+                    stacking_faults = "merge"))]
 #[allow(clippy::too_many_arguments)]
 fn segment(
     py: Python,
@@ -2335,9 +2365,13 @@ fn segment(
     mode: &str,
     ptm_order: Option<&str>,
     dhcp_merge_faults: bool,
+    regrow: &str,
+    min_bonds: u32,
+    stacking_faults: &str,
 ) -> PyResult<PyObject> {
     let f: &Frame = &f;
     let (mode, order) = seg_mode_and_order(mode, ptm_order)?;
+    let (regrow, stacking_faults) = seg_regrow_and_faults(regrow, stacking_faults)?;
     if dhcp_merge_faults && !dhcp {
         return Err(PyValueError::new_err(
             "segment: dhcp_merge_faults needs dhcp=True",
@@ -2348,9 +2382,11 @@ fn segment(
         threshold,
         core_angle,
         min_size,
+        min_bonds,
+        stacking_faults,
         adopt,
         dhcp_faults: dhcp_merge_faults,
-        ..Default::default()
+        regrow,
     };
     let inner = &f.inner;
     let par = par();
@@ -3034,7 +3070,8 @@ fn defects_dict<'py>(
                     patch_size = None, cluster_cutoff = None, dhcp = false,
                     seg_mode = "crystallite", ptm_order = None, ws_reference = None,
                     ws_affine = "off", antisites = false, local_merge = "union",
-                    tracker = None, resolve_ambiguous = false))]
+                    tracker = None, resolve_ambiguous = false, seg_regrow = "flood",
+                    seg_stacking_faults = "merge"))]
 fn defects_py(
     py: Python,
     f: FrameArg<'_>,
@@ -3058,6 +3095,8 @@ fn defects_py(
     local_merge: &str,
     tracker: Option<Bound<'_, GrainTracker>>,
     resolve_ambiguous: bool,
+    seg_regrow: &str,
+    seg_stacking_faults: &str,
 ) -> PyResult<PyObject> {
     let f: &Frame = &f;
     if tracker.is_some() && ws_reference.is_some() {
@@ -3109,6 +3148,7 @@ fn defects_py(
     // Grain labels come from the frame they are evaluated on.
     let labelled: &Frame = ws_ref.unwrap_or(f);
     let (seg_mode, order) = seg_mode_and_order(seg_mode, ptm_order)?;
+    let (seg_regrow, seg_merge_faults) = seg_regrow_and_faults(seg_regrow, seg_stacking_faults)?;
     // Voronoi PTM by default only when auto segmentation actually runs.
     let order = match ptm_order {
         None if !segment => NeighbourOrder::Distance,
@@ -3147,6 +3187,8 @@ fn defects_py(
             mode: seg_mode,
             threshold: seg_threshold,
             min_size: seg_min_size,
+            stacking_faults: seg_merge_faults,
+            regrow: seg_regrow,
             ..Default::default()
         }),
         ptm: PtmSettings {
