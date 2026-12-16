@@ -694,3 +694,45 @@ fn a_threaded_grain_bent_round_the_box_is_counted_on_a_bent_lattice() {
         }
     }
 }
+
+/// A narrower pair's strip (5.5 cells of 30) shifts more of the grain round
+/// its lines: a lattice bent periodically puts its voxels 0.20 bonds off
+/// on average, over the 0.15 a whole misfit is allowed, and the grain fell
+/// back to the local census, which loses the strip. The offset is along the
+/// pair's Burgers vector (0.01-0.04 bonds across it): the bent lattice
+/// counts the grain as one lattice counts it unbent.
+#[test]
+fn a_threaded_grain_is_not_refused_for_its_slip() {
+    let cfg = DefectsConfig {
+        patch_size: Some(15.0),
+        ..Default::default()
+    };
+    let count = |amp: f64| {
+        let (mut pos, l, _) = edge_dipole_block(30, 16, 12.25, 17.75);
+        jitter(&mut pos, 0.02, 5);
+        let wave = |x: f64| amp * (std::f64::consts::TAU * x / l[0]).sin();
+        for p in pos.iter_mut() {
+            p[2] = (p[2] + wave(p[0])).rem_euclid(l[2]);
+        }
+        let grain_of: Vec<i32> = pos
+            .iter()
+            .map(|p| i32::from((p[2] - wave(p[0])).rem_euclid(l[2]) > l[2] / 2.0))
+            .collect();
+        let cell = UnitCell::orthorhombic(l[0], l[1], l[2]);
+        analyse_with(cell, &pos, &grain_of, 4, &cfg)
+    };
+    let straight = count(0.0);
+    for g in &straight.result.grains {
+        assert_eq!(g.reference, "global", "{}", report(&straight));
+    }
+    for amp in [1.0, 2.5] {
+        let r = count(amp);
+        for (g, s) in r.result.grains.iter().zip(&straight.result.grains) {
+            assert_eq!(g.reference, "bent", "{amp}: {}", report(&r));
+            let v = g.interior.vacancies + g.boundary.vacancies;
+            let i = g.interior.interstitials + g.boundary.interstitials;
+            let want = s.interior.vacancies + s.boundary.vacancies;
+            assert_eq!((v, i), (want, 0), "{amp}: {}", report(&r));
+        }
+    }
+}

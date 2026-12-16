@@ -882,8 +882,17 @@ frame beforehand:
    250 Å block bent 1° reads 0.47). Up to 0.3 bonds, one global lattice
    counts the grain; past it, a grain that bends smoothly is counted against
    a **bent lattice** (`ref=bent`: one lattice following the fitted bend, so
-   loops and voids are counted as in a straight crystal), and anything else
-   against patches, then locally. A grain that is not the whole box and is
+   loops and voids are counted as in a straight crystal), when it puts at
+   most 10 % of the grain's lattice atoms in `--patch-size` cubes whose mean
+   offset from its sites is over 0.3 bonds and not along a shortest lattice
+   vector (a dislocation loop the grain's boundaries cut moves part of the
+   grain by up to half its Burgers vector, along it; that offset is
+   allowed), and anything else against
+   patches, then locally. A grain the bent lattice does not follow that way
+   holds more than one lattice, typically two grains a few degrees apart
+   that segmentation merged (stderr says so): counted against it, every atom
+   of the other half would be a vacancy and an interstitial. Segment such a
+   frame at a lower `--seg-threshold`. A grain that is not the whole box and is
    threaded by a dislocation pair (its lines ending on the grain's
    boundaries; the walks round the box disagree, as stderr notes) is snapped
    to the translation nearest its own unstrained lattice, not the majority's,
@@ -899,9 +908,12 @@ frame beforehand:
    bonds it is counted against a lattice bent by that field (`ref=bent`;
    stderr: "counted against a lattice bent periodically"), when that lattice
    follows the crystal: the mean offset of the lattice atoms of each
-   `--patch-size` cube from its sites is at most 0.15 bonds. Threaded grains
-   included: the pair's uniform strain is left to the snapped lattice, as on
-   one lattice. Otherwise patches, then the local census, as before. Not for
+   `--patch-size` cube from its sites, its part along a shortest lattice
+   vector left out, is at most 0.15 bonds, and the cubes over 0.3 bonds off
+   that way hold at most 10 % of them. A dislocation moves the crystal
+   round it along its Burgers vector, which one lattice still counts; a
+   second grain turns it. Threaded grains included: the pair's uniform
+   strain is left to the snapped lattice, as on one lattice. Otherwise patches, then the local census, as before. Not for
    a single grain filling the box whose atoms no lattice through it holds.
 
 Every reference auto uses resolves ambiguous atoms (as `--resolve-ambiguous`).
@@ -1412,7 +1424,9 @@ within 1.5 bonds of a vacancy.)
 - neither: the whole frame is one grain.
 
 `--segment` then splits each of those (each region, or the whole frame) by the
-grain segmentation (§2.8), with `--seg-threshold` (default 5°), `--seg-min-size`
+grain segmentation (§2.8), with `--seg-threshold` (default 2°, not `rmda segment`'s 5°: a
+grain merged with a neighbour a few degrees away holds two lattices and is
+counted against neither), `--seg-min-size`
 (default 100), `--seg-stacking-faults merge|separate` (default `merge`) and
 `--seg-regrow flood|orientation` (default `flood`; `orientation` for
 low-angle boundaries, §2.8);
@@ -1477,6 +1491,7 @@ one row per grain) carry the same fields:
 | `lattice_drift` | under `auto`: how far, in bonds, the grain's smooth deformation (fitted to local lattices over `--patch-size` cubes) moves an atom off its one lattice; past 0.3 the grain is counted against a bent lattice, patches or locally (empty when not measured; for a grain `auto` counts locally, the refused attempt's) |
 | `walk_translations_x`, `_y`, `_z` | distinct lattice translations the loops walked round the box gave along each axis: more than 1 where a dislocation spans the grain, hundreds in a dense network; 0 where none closed or nothing was walked (the box closes on one lattice translation, as a clean crystal does, or the axis is not periodic); for a grain `auto` counts locally, those of the refused attempt |
 | `unconserved_sites` | for a grain that is the whole periodic box: sites minus atoms of the nearest lattice through the box when none holds its atoms exactly (empty otherwise); `auto` then does not count it as `periodic` |
+| `far_fraction` | under `auto`, for a grain past the drift limit: the fraction of its lattice atoms in `--patch-size` cubes a bent lattice fitted to it puts over 0.3 bonds off their sites, other than along a shortest lattice vector (a slip; empty when not measured). Over 0.10 the grain holds more than one lattice, typically two grains a few degrees apart that segmentation merged; stderr then says so |
 | `fallback` | under `auto`: the references tried before the one counted and why each was refused, `;`-separated (`periodic:unconserved`, `periodic:incommensurate`, `global:gate_phase_agreement`, ...); empty when the first was used |
 | `local_regions`, `local_region_atoms`, `local_extended_atoms`, `local_fit_rms` | clusters counted whole as regions and the atoms counted that way; defect atoms in extended defects counted atom by atom; RMS residual of the lattice atoms the origins were fitted to, Å |
 
@@ -1571,7 +1586,7 @@ layers become three grains and are each counted.
 | `--region <expr>` | a region defining one grain; repeatable (above) |
 | `--grain-column <name>` | grain labels from an input column |
 | `--segment` | split the regions (or the frame) into segmented grains |
-| `--seg-threshold <deg>`, `--seg-min-size <n>`, `--seg-stacking-faults merge\|separate` | segmentation settings, as `rmda segment`'s `--threshold`, `--min-size`, `--stacking-faults`; defaults 5, 100, `merge` |
+| `--seg-threshold <deg>`, `--seg-min-size <n>`, `--seg-stacking-faults merge\|separate` | segmentation settings, as `rmda segment`'s `--threshold`, `--min-size`, `--stacking-faults`; defaults 2 (`rmda segment`: 5), 100, `merge` |
 | `--seg-regrow flood\|orientation` | how a crystallite cut by the split step grows back, as `rmda segment --regrow`; default `flood`, `orientation` places a low-angle boundary where the lattice turns (§2.8) |
 | `--seg-mode crystallite\|auto` | segmentation algorithm, as `rmda segment --mode`; default `crystallite`, `auto` is OVITO's (§2.8) |
 | `--ptm-order distance\|voronoi` | PTM neighbour order; default `voronoi` with `--segment --seg-mode auto`, else `distance` |
@@ -3187,7 +3202,7 @@ acts only between frames.
 | `void(f, site_reference="auto", min_sites=2, cutoff=None, regions=[], grain_column=None, segment=False, tracker=None, experimental=False, lattice="fcc", nn_distance=2.86, reference=None, map="none", region=None, samples=40000, seed=11, epsilon=0.01, epsilons=None, strain=False, strain_spacing=None, strain_sigma=None, excess=False, thermal_window=False)` | `rmda void` | method A by default (§3.14): the void census on the `defects` census, returning the CLI's scalars, a `voids_table` dict of columns and `grain_events` (an unmeasured grain is a `UserWarning`, as on the CLI's stderr); `tracker=rmda.GrainTracker()`, passed frame after frame, keeps grain ids as a series does. With `experimental=True`, method B, whose arguments (`lattice` … `thermal_window`) are refused without it, as on the CLI; `region`/`epsilons` as lists or the CLI's comma strings. Method B returns as numbers what the CLI prints: `face_normals`, `circumradius`, `observed_nn`, `nn_drift`, `region`, `region_volume`, `void_volume` ± `void_standard_error` (`void_hits`, `void_samples`, `void_fraction`), with `epsilons` the `extrapolated_*` fit and per-epsilon lists, with `excess` the `excess_*` figures, with `strain` the `strain_*` mesh figures, with `thermal_window` (the CLI's `--thermal-window`) `face_gap`, `face_gap_bonds`, `window_volume` ± `window_standard_error`, `window_coefficients`, `window_residual` and per-epsilon lists. An nn mismatch over 10 % is a Python warning |
 | `ws(f, reference=None, lattice="fcc", nn_distance=2.86, fit_self=False, affine_map="none", tolerance=None, cutoff=None, orientation=None, search_sample=100000, void_min_sites=1)` | `rmda ws` | `reference` is a path, a `Frame` or an `Atoms`; `fit_self` is `--self`; `affine_map` is `--map` (`"none"`, or `"reference"` for `to-reference`); with `reference`, the pure-WS census: `tolerance` only sets `ws_config_unmatched`, `cutoff` is ignored |
 | `segment(f, threshold=5.0, core_angle=2.0, min_size=100, adopt=True, rmsd_cutoff=0.1, dhcp=False, mode="crystallite", ptm_order=None, dhcp_merge_faults=False)` | `rmda segment` | attaches `Grain` and `StructureType`; returns the `segment_*` scalars plus `grains` and `pairs` tables (dicts of numpy columns). `mode="auto"` is OVITO's algorithm (§2.8), `dhcp`/`dhcp_merge_faults` are `--dhcp`/`--dhcp-merge-faults`. Stacking faults are always merged and `min_bonds` is 4: `--stacking-faults` and `--min-bonds` have no Python spelling yet |
-| `defects(f, regions=[], grain_column=None, reference="auto", segment=False, seg_threshold=5.0, seg_min_size=100, boundary_width=None, min_atoms=100, rmsd_cutoff=0.1, patch_size=None, cluster_cutoff=None, dhcp=False, seg_mode="crystallite", ptm_order=None, ws_reference=None, ws_affine="off", antisites=False, local_merge="union", tracker=None, resolve_ambiguous=False)` | `rmda defects` (one frame) | `grain_column` may name an attached property (the `Grain` that `segment` just attached) or an input column; `regions` and `grain_column` together are an error. Returns the `defects_*` scalars, `cluster_cutoff`, the `grains`, `vacancies`, `interstitials` and `clusters` tables, and per-atom `atom_grain` and `displacement` (NaN outside measured grains). With `segment=True` the `segment_*` scalars too. No `--seg-stacking-faults` (always `merge`). `ws_reference` (a path or a frame) and `ws_affine` are `--ws-reference` and `--ws-affine`; grains are then labelled on the reference, and the vacancy and interstitial tables carry `site_id`. `local_merge` and `resolve_ambiguous` are `--local-merge` and `--resolve-ambiguous`; `reference` takes every `--reference` value, `"periodic"` included. `tracker=rmda.GrainTracker()`, passed frame after frame with `segment=True`, keeps grain ids and events as a series does. `antisites=True` is `--antisites` (any reference, `local` included): the `defects_antisites*` scalars and the three antisite-cluster ones, grain columns `antisites`, `gb_antisites`, `sublattice_types`, an `antisites` table (`atom`, `id`, `type`, `site_type`, `position`, `site_position`, `grain`, `boundary`, `site_id`, `cluster`), and in `clusters` an `antisites` column with the antisite-only clusters as extra rows. Grains not measured (too small, not crystalline) raise a `UserWarning`, as the CLI warns on stderr: with none measured the zero counts are not a defect-free crystal |
+| `defects(f, regions=[], grain_column=None, reference="auto", segment=False, seg_threshold=2.0, seg_min_size=100, boundary_width=None, min_atoms=100, rmsd_cutoff=0.1, patch_size=None, cluster_cutoff=None, dhcp=False, seg_mode="crystallite", ptm_order=None, ws_reference=None, ws_affine="off", antisites=False, local_merge="union", tracker=None, resolve_ambiguous=False)` | `rmda defects` (one frame) | `grain_column` may name an attached property (the `Grain` that `segment` just attached) or an input column; `regions` and `grain_column` together are an error. Returns the `defects_*` scalars, `cluster_cutoff`, the `grains`, `vacancies`, `interstitials` and `clusters` tables, and per-atom `atom_grain` and `displacement` (NaN outside measured grains). With `segment=True` the `segment_*` scalars too. No `--seg-stacking-faults` (always `merge`). `ws_reference` (a path or a frame) and `ws_affine` are `--ws-reference` and `--ws-affine`; grains are then labelled on the reference, and the vacancy and interstitial tables carry `site_id`. `local_merge` and `resolve_ambiguous` are `--local-merge` and `--resolve-ambiguous`; `reference` takes every `--reference` value, `"periodic"` included. `tracker=rmda.GrainTracker()`, passed frame after frame with `segment=True`, keeps grain ids and events as a series does. `antisites=True` is `--antisites` (any reference, `local` included): the `defects_antisites*` scalars and the three antisite-cluster ones, grain columns `antisites`, `gb_antisites`, `sublattice_types`, an `antisites` table (`atom`, `id`, `type`, `site_type`, `position`, `site_position`, `grain`, `boundary`, `site_id`, `cluster`), and in `clusters` an `antisites` column with the antisite-only clusters as extra rows. Grains not measured (too small, not crystalline) raise a `UserWarning`, as the CLI warns on stderr: with none measured the zero counts are not a defect-free crystal |
 | `set_threads(n)`, `get_threads()` | `--threads` | process-wide; `0` means `SLURM_CPUS_PER_TASK` under SLURM, else all cores |
 | `Frame.run(name, **kwargs)` | — | any analysis by name: `ptm`, `cna`, `rdf`, `cluster`/`clusters`, `warren_cowley`/`wc`, `ws`, `segment`, `defects`, `grain_boundaries`, `void` |
 | `Frame.tables` | `--table`, `--grain-table` | the per-group tables of the analyses run on the frame, as `{name: {column: numpy array}}` (fresh copies on each access): `grains` (per-grain properties of `grain_boundaries`), `clusters` (per-cluster properties of `cluster(..., properties=True)`), `segment.grains`/`segment.pairs`, `defects.grains`/`vacancies`/`interstitials`/`clusters`/`antisites`. A later call replaces its own tables whole. Per-group data are never per-atom columns, so they are not in `f.properties()` or `f.write` |
@@ -3242,7 +3257,7 @@ them weekly and by hand (the `slow` job). They are:
 
 | Ignored tests | What they confirm |
 |---|---|
-| `crates/rmda-cli/tests/ground_truth.rs` | the defect census against synthetic BCC, FCC, HCP and HEA blocks of 10⁵–10⁶ atoms with known loops, voids and point defects (needs python3 with numpy), `auto` exact on each; a bent block (`auto` counts it on a bent lattice); a segmented 4-grain polycrystal (`tools/gen_poly_ground_truth.py`, also needs scipy); the 3.5M-atom crowded-loop block; a single 98 Å loop, wider than a region was once allowed (1.8M atoms) |
+| `crates/rmda-cli/tests/ground_truth.rs` | the defect census against synthetic BCC, FCC, HCP and HEA blocks of 10⁵–10⁶ atoms with known loops, voids and point defects (needs python3 with numpy), `auto` exact on each; a bent block (`auto` counts it on a bent lattice); a segmented 4-grain polycrystal (`tools/gen_poly_ground_truth.py`, also needs scipy); the 3.5M-atom crowded-loop block; a single 98 Å loop, wider than a region was once allowed (1.8M atoms); two pairs of grains 5° apart, merged at `--seg-threshold 5` and split at the default 2°; four grains each threaded by a loop its own size (the loop's content inside the grain kept to within 10 %) |
 | `crates/rmda-cli/tests/poly3.rs` | the three-lattice polycrystal series and self-image seams |
 | `cna_2m_is_thread_count_independent`, `cna_scale_2m`, `cna_scale_16m` | CNA determinism and scale at 2M and 16M atoms |
 | `emit_100k_xyz`, `emit_10m_xyz` | XYZ writer at 100k and 10M atoms (fixtures for OVITO captures and benchmarks) |
@@ -3270,7 +3285,7 @@ Run one with, e.g., `cargo test --release -p rmda-core --test cna_scale -- --ign
 | `crates/rmda-core/tests/grain_boundaries_bicrystal.rs` | the seam on real 3D bicrystals: planarity, no holes, order-invariance, 7 tests |
 | `crates/rmda-cli/tests/grain_boundaries.rs` | `rmda grain-boundaries` end-to-end, 9 tests |
 | `crates/rmda-core/tests/grain_seg_validation.rs` | `rmda segment`'s algorithm (§2.8): single crystals near the fundamental-zone boundary, bicrystals, a Voronoi polycrystal, a stacking fault, a Σ3 twin, thread invariance, 6 tests |
-| `crates/rmda-core/tests/defects_synthetic.rs` | the census (§2.9): planted vacancies and dumbbells, strained slabs, free clusters, a bicrystal, HCP, bent and graded crystals under patches, patch seams, thread invariance, threaded grains, one bent round the box (counted on a periodically bent lattice), 12 tests |
+| `crates/rmda-core/tests/defects_synthetic.rs` | the census (§2.9): planted vacancies and dumbbells, strained slabs, free clusters, a bicrystal, HCP, bent and graded crystals under patches, patch seams, thread invariance, threaded grains, one bent round the box (counted on a periodically bent lattice), a narrow threaded strip not refused for its slip, 13 tests |
 | `crates/rmda-cli/tests/defects_cmd.rs` | `rmda defects` end-to-end: regions, segmentation, patch vs global, series mode with resume and refusal, unnumbered baselines, stacking faults, 7 tests |
 | `crates/rmda-cli/tests/poly3.rs` | the three-lattice (FCC/BCC/HCP) polycrystal over three frames: `segment` grain counts and labels, exact interior V/I per grain, `grain_events.csv` (ignored: expensive) |
 | `crates/rmda-core/src/io/**` | readers and writers: binary dumps against LAMMPS `binary2txt`, data-file styles, type labels, velocities, column skipping, gzip streaming, the frame index, parallel vs serial parse bit-identity |

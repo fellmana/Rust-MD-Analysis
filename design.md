@@ -1782,6 +1782,27 @@ counted locally, which cannot see planes stored across a periodic box. `auto` no
    the grain, so a loop's plane or a void is counted as in a straight crystal, with no patch seams or
    regions to merge. `nearest` undeforms the point (three fixed-point steps) and takes the best of
    the global nearest site and its first shell. Bent blocks 1–8° and bent polycrystals: exact.
+   **Is a bent grain one crystal?** The quadratic bent lattice was accepted on the fit's residual,
+   which says the field fits the voxels' lattices, not that the atoms sit on its sites. Two grains
+   5° apart that segmentation merged each look smooth: the field fitted the merged grain with a
+   residual of 0.07 bonds, but put 73 % of its atoms off their sites, and auto fabricated 1404
+   vacancies and 2154 interstitials at no feature (`--misorient 5` polycrystal). So the bent
+   lattice is refused when more than 10 % (`MAX_BENT_FAR`) of the lattice atoms lie in
+   `--patch-size` voxels whose mean offset from its sites is over 0.3 bonds, the drift tolerance,
+   and not within 15° of a shortest lattice translation. The raw share alone does not separate
+   them: a grain threaded by a loop its own size (`--threading 1`) has 12–18 % of its atoms that
+   far off, in the lens round the loop's plane that it shifts by up to half its Burgers vector,
+   close to merged grains 3° apart (21 %), and refusing it sent the grain to the local census,
+   which lost the loop's whole content (about 900 interstitials a grain). Two grains apart move
+   atoms by a rotation, across its axis in every direction; a loop moves them along its Burgers
+   vector. Counting only offsets that are not along a slip, threaded grains read at most 2 %, bent
+   grains up to 6° at most 2 %, merged grains 2–5° apart 18–45 %. The merged grain then goes to the
+   local census: no interstitial is fabricated, but the boundary inside it, unknown to the census,
+   still puts vacancies in its interior (478 at 5°, 1327 at 3°). Only segmentation fixes that: at
+   `--seg-threshold 2` every count is exact, and in these blocks a 2° threshold did not split grains
+   bent up to 6° (flood regrowth costs no more than the default; orientation regrowth twice as
+   much). `grains_a_few_degrees_apart_are_not_counted_against_one_bent_lattice` (ignored) pins both.
+
    **Bent round the box** (`curved::PeriodicField`). A grain that wraps round the box along an
    axis (snapped there) can only bend so that its lattice comes back: `u` periodic along the axis.
    A quadratic field is not, and its fit reads such a bend as nearly none: a threaded grain bent
@@ -1802,8 +1823,16 @@ counted locally, which cannot see planes stored across a periodic box. `auto` no
    a voxel's mean; a dislocation pair's own field does not (up to half a bond round its lines),
    so the straight lattice on an unbent threaded grain it counts exactly reads 0.13–0.14, and the
    bent one on the same grain bent 1–2.5 Å 0.12–0.14: those count what the unbent grain counts on
-   one lattice (within 2 vacancies of ~180, no interstitials). Not for a whole box whose atoms no
-   lattice holds (`unconserved_sites`).
+   one lattice (within 2 vacancies of ~180, no interstitials). A narrower strip (5.5 cells of 30)
+   reads 0.20–0.21 and was refused, the grain then counted locally (9 vacancies of 82). But the
+   offset is along the pair's Burgers vector: a translation of the crystal round a slip leaves a
+   Wigner-Seitz count unchanged (the pair's content apart). So the mean counts a voxel offset
+   within 15° of a shortest lattice translation (up to 1.2 times the shortest: a/2<111> and a<100>
+   in BCC, a/2<110> in FCC) only by its part across it (`Misfit::unslipped`): threaded grains
+   read 0.01–0.07, bent or loop-threaded grains at most 0.11, and merged grains 2–5° apart
+   0.18–0.25, which the far fraction (`MAX_BENT_FAR`, also applied here) refuses as well
+   (`a_threaded_grain_is_not_refused_for_its_slip`). Not for a whole box whose atoms no lattice
+   holds (`unconserved_sites`).
 5. Otherwise patches (at least three patch sizes across), then the local census.
 
 **Ambiguous atoms, most constrained first** (`census::resolve_ordered`). Near a large loop a slab of
@@ -2206,16 +2235,28 @@ Three checks that need no reference lattice and no other code's answer, in `tool
   collapsed discs (large crowded blocks: +53 to +400), which were the block's, not the census's.
   Candidate sites are sorted stably on rounded distances, so a seed builds the same block on every
   CPU (unstable `argsort` tie-breaking differed with AVX-512). `--within R` places features in a
-  ball of radius R about the block's centre.
+  ball of radius R about the block's centre. `--through N` adds N loops of radius
+  `--through-radius` whose rim passes through the block's centre (placed first; the other features
+  keep clear of their slabs), and `--owner` writes the loop each added atom belongs to (an `owner`
+  column) and each vacancy loop's removed sites (`removed` in the truth), so a loop's content
+  inside any region can be counted.
 - **`gen_poly_ground_truth.py`.** A periodic box of Voronoi grains, each carved from its own
   `gen_ground_truth.py` block (own seed, random rotation, features within the cell's inscribed
-  sphere); boundary atoms of two grains closer than 0.7 bond are thinned, noise is added after
+  sphere; with `--misorient DEG` each odd grain is the one before it turned by DEG, a low-angle
+  boundary between them; with `--threading N` each grain holds N loops its own size through its
+  seed, which its boundaries cut: their rims thread the grain, and their truth, `clip`, is their
+  atoms (removed sites) more than 3 bonds inside it); boundary atoms of two grains closer than 0.7 bond are thinned, noise is added after
   carving, and a `true_grain` column is written. A feature not wholly inside its cell (radius +
   3 bonds) is `excluded`; the evaluator skips it and the defects on it, takes minimum-image
   distances, and reports the census's boundary class apart from spurious interior defects. With
   `--segment` and `auto`, every interior feature of 4–8-grain boxes (straight and bent 2°, up to
   0.86M atoms) is exact; boundary-class vacancies (180–1260) depend on the reference and on
-  segmentation, the thinning having no defined site content.
+  segmentation, the thinning having no defined site content. A clipped loop shifts a lens of its
+  grain by up to b/2 along b, so Wigner-Seitz puts its content anywhere in that lens: the
+  evaluator gives it everything more than 3 bonds deep in its grain that no other feature holds
+  (features then hold only the kind of defect they have), and leaves the 3-bond zone unscored.
+  Auto keeps 93 % of it (one bent lattice); the local census none, which is the case for a hybrid
+  reference.
 - **`net_content.py`.** V − I inside a closed band of crystal from integer lattice labels walked
   over its bonds: lattice sites within the band's middle (the labels' fitted map to positions) −
   atoms on them. The walk starts on the nearest valid lattice site (a start point off the lattice,

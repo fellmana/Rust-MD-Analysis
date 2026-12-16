@@ -133,7 +133,7 @@ class DefectsModifier(_RmdaModifier):
     cluster_cutoff = Float(0.0, label="Cluster cutoff (0 = automatic)")
     patch_size = Float(0.0, label="Patch size (0 = automatic)")
     rmsd_cutoff = Float(0.1, label="PTM RMSD cutoff")
-    seg_threshold = Float(5.0, label="Segmentation merge threshold (deg)")
+    seg_threshold = Float(2.0, label="Segmentation merge threshold (deg)")
     seg_min_size = Int(100, label="Segmentation minimum grain size")
     seg_mode = Enum("crystallite", "auto", label="Segmentation algorithm")
     dhcp = Bool(False, label="Identify double HCP")

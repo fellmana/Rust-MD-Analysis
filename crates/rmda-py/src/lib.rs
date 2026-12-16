@@ -584,7 +584,7 @@ fn apply_step(py: Python, f: &Frame, name: &str, kw: &HashMap<String, Kw>) -> Py
             kw_opt_str(kw, "grain_column")?,
             &kw_str(kw, "reference", "auto")?,
             kw_bool(kw, "segment", false)?,
-            kw_f64(kw, "seg_threshold", 5.0)?,
+            kw_f64(kw, "seg_threshold", 2.0)?,
             kw_usize(kw, "seg_min_size", 100)?,
             kw_opt_f64(kw, "boundary_width")?,
             kw_usize(kw, "min_atoms", 100)?,
@@ -2714,6 +2714,7 @@ fn defects_dict<'py>(
         "unconserved_sites",
         floats(&|g| g.unconserved_sites.map_or(f64::NAN, |d| d as f64)),
     )?;
+    t.set_item("far_fraction", floats(&|g| g.far_fraction))?;
     t.set_item(
         "fallback",
         gs.iter().map(|g| g.fallback.join(";")).collect::<Vec<_>>(),
@@ -3028,7 +3029,7 @@ fn defects_dict<'py>(
 #[pyfunction]
 #[pyo3(name = "defects",
        signature = (f, regions = Vec::new(), grain_column = None, reference = "auto",
-                    segment = false, seg_threshold = 5.0, seg_min_size = 100,
+                    segment = false, seg_threshold = 2.0, seg_min_size = 100,
                     boundary_width = None, min_atoms = 100, rmsd_cutoff = 0.1,
                     patch_size = None, cluster_cutoff = None, dhcp = false,
                     seg_mode = "crystallite", ptm_order = None, ws_reference = None,

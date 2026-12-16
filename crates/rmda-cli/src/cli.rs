@@ -839,8 +839,10 @@ pub(crate) enum Cmd {
         #[arg(long)]
         segment: bool,
         /// Segmentation: crystallites whose mean orientations differ by less than
-        /// this merge, degrees.
-        #[arg(long, default_value_t = 5.0, value_name = "DEG")]
+        /// this merge, degrees. 2 (not `rmda segment`'s 5): a grain merged with
+        /// a neighbour a few degrees away holds two lattices and cannot be
+        /// counted against either.
+        #[arg(long, default_value_t = 2.0, value_name = "DEG")]
         seg_threshold: f64,
         /// Segmentation: grains smaller than this dissolve into their neighbours.
         #[arg(long, default_value_t = 100, value_name = "ATOMS")]

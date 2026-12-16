@@ -280,6 +280,12 @@ pub struct GrainReport {
     /// distances ([`patch::lattice_drift`]); NaN when not measured (only
     /// `auto` measures it, on grains at least four patches large).
     pub lattice_drift: f64,
+    /// Under `auto`, for a grain past the drift limit: the fraction of its
+    /// lattice atoms in `--patch-size` voxels a bent lattice fitted to it
+    /// puts more than 0.3 bonds off their sites, other than along a slip
+    /// ([`MAX_BENT_FAR`]). Over 10 % the grain holds more than one lattice
+    /// (two grains segmentation merged). NaN when not measured.
+    pub far_fraction: f64,
     /// The local census's own figures, for a grain counted locally.
     pub local: Option<LocalStats>,
     /// Counts; meaningful only when `status == Measured`.
@@ -317,6 +323,7 @@ impl GrainReport {
             phase_agreement: 1.0,
             face_agreement: 1.0,
             lattice_drift: f64::NAN,
+            far_fraction: f64::NAN,
             local: None,
             interior: ClassCount::default(),
             antisites: None,
@@ -761,6 +768,9 @@ pub fn run_typed(
                     a.unconserved_sites = a.unconserved_sites.or(r.unconserved_sites);
                     if !a.lattice_drift.is_finite() {
                         a.lattice_drift = r.lattice_drift;
+                    }
+                    if !a.far_fraction.is_finite() {
+                        a.far_fraction = r.far_fraction;
                     }
                 }
                 res = Ok((a, c));
@@ -1504,12 +1514,29 @@ fn one_grain(
             // quadratic field is not periodic): one index space bent along
             // with it counts it as one lattice counts a straight grain.
             if drifts && !fitted.snapped.iter().any(|&s| s) && d.residual <= cfg.max_lattice_drift {
-                eprintln!(
-                    "defects: grain {g}: bends (lattice drift {:.2} bonds); counted against a \
-                     bent lattice (residual {:.2})",
-                    d.drift, d.residual
-                );
-                bent = Some(Box::new(curved::CurvedLattice::new(lat.clone(), d)));
+                // The residual says the field fits the voxels' lattices; it
+                // does not say the atoms sit on the bent lattice's sites. Two
+                // grains a few degrees apart that segmentation merged each
+                // look smooth, but their lattices do not join: the bent
+                // lattice then puts half the grain off its sites, and every
+                // atom there would be counted as a vacancy and an
+                // interstitial.
+                let (dd, dr) = (d.drift, d.residual);
+                let b = curved::CurvedLattice::new(lat.clone(), d);
+                let far = misfit(&b, &local, crystalline_local, patch_size, rep.bond).far;
+                rep.far_fraction = far;
+                if far <= MAX_BENT_FAR {
+                    eprintln!(
+                        "defects: grain {g}: bends (lattice drift {dd:.2} bonds); counted against \
+                         a bent lattice (residual {dr:.2})"
+                    );
+                    bent = Some(Box::new(b));
+                } else {
+                    eprintln!(
+                        "defects: grain {g}: bends (lattice drift {dd:.2} bonds), but a bent \
+                         lattice does not follow it: not counted against it"
+                    );
+                }
             } else if let (true, Some(p)) = (drifts, periodic) {
                 let pd = p.drift;
                 let mut b = curved::CurvedLattice::new(lat.clone(), p);
@@ -1520,25 +1547,37 @@ fn one_grain(
                     .map(|&k| local[k as usize])
                     .collect();
                 b.fit_origin(&sample);
-                let off_b = misfit(&b, &local, crystalline_local, patch_size, rep.bond);
-                if off_b.1 <= MAX_BENT_MISFIT {
+                let off = misfit(&b, &local, crystalline_local, patch_size, rep.bond);
+                rep.far_fraction = off.far;
+                if off.unslipped <= MAX_BENT_MISFIT && off.far <= MAX_BENT_FAR {
                     eprintln!(
                         "defects: grain {g}: bends and wraps round the box (lattice drift \
                          {pd:.2} bonds); counted against a lattice bent periodically \
-                         (misfit {:.2})",
-                        off_b.1
+                         (misfit {:.2} bonds, {:.2} across slips)",
+                        off.mean, off.unslipped
                     );
                     bent = Some(Box::new(b));
                 } else {
                     eprintln!(
                         "defects: grain {g}: bends and wraps round the box (lattice drift \
                          {pd:.2} bonds), but a lattice bent periodically misfits it ({:.2} \
-                         bonds, over {MAX_BENT_MISFIT}): not counted against it",
-                        off_b.1
+                         bonds across slips, limit {MAX_BENT_MISFIT}; {:.0} % of its atoms \
+                         over 0.3 bonds off, limit {:.0} %): not counted against it",
+                        off.unslipped,
+                        100.0 * off.far,
+                        100.0 * MAX_BENT_FAR
                     );
                 }
             }
         }
+    }
+    if rep.far_fraction > MAX_BENT_FAR {
+        eprintln!(
+            "defects: grain {g}: holds more than one lattice ({:.0} % of its atoms over 0.3 bonds \
+             off any smooth lattice fitted to it, and not by a slip): two grains segmentation \
+             merged? Segment at a lower --seg-threshold",
+            100.0 * rep.far_fraction
+        );
     }
     if let Some(b) = &bent {
         let b_c = {
@@ -1874,27 +1913,60 @@ impl Bonds {
 type Unwrapped = (Vec<Coord3>, [bool; 3], usize, [Vec<(Coord3, usize)>; 3]);
 
 /// A periodically bent lattice ([`curved::PeriodicField`]) is used when the
-/// mean offset of its voxels' lattice atoms from its sites ([`misfit`]) is
-/// at most this, in first-neighbour distances. A dislocation pair's own
+/// mean offset of its voxels' lattice atoms from its sites, across slips
+/// ([`Misfit::unslipped`]), is at most this, in first-neighbour distances,
+/// and at most [`MAX_BENT_FAR`] of them are far off. A dislocation pair's own
 /// field moves the voxels round its lines by up to half a bond, and its
 /// share of uniform strain the snapped lattice leaves out by up to half a
-/// Burgers vector across the box: one lattice counting such a grain exactly
-/// reads 0.13-0.14.
+/// Burgers vector across the box, both along its Burgers vector: one lattice
+/// counting such a grain exactly reads 0.12-0.14 in all, 0.01-0.04 across
+/// slips. Grains bent up to 6° or threaded by a loop read at most 0.11
+/// across slips, two grains 2-5° apart merged into one 0.18-0.25.
 const MAX_BENT_MISFIT: f64 = 0.15;
 
+/// A bent lattice is refused when more than this fraction of the grain's
+/// lattice atoms lie in voxels it puts more than 0.3 bonds (the drift
+/// tolerance) off their sites, by an offset that is not a slip ([`misfit`]).
+/// A dislocation loop cut by the grain's boundaries moves a lens of the
+/// grain by up to half its Burgers vector, along it: 12-18 % of a grain
+/// threaded by one loop its own size is that far off, but at most 2 % off
+/// any other way. Bent grains up to 6° read at most 2 %; two grains 2-5°
+/// apart merged into one 18-45 % (a rotation moves atoms across the
+/// rotation axis, in every direction).
+const MAX_BENT_FAR: f64 = 0.10;
+
+/// How far a reference's sites are from the crystal ([`misfit`]), in
+/// first-neighbour distances.
+struct Misfit {
+    /// The atom-weighted mean over voxels of the voxel's mean offset.
+    mean: f64,
+    /// The same, an offset within 15° of a slip counting only across it.
+    unslipped: f64,
+    /// The fraction of atoms in voxels more than 0.3 bonds off, other than
+    /// along a slip.
+    far: f64,
+}
+
 /// How far `r`'s sites are from the crystal, voxel by voxel: the mean
-/// offset of a voxel's lattice atoms from their nearest sites, in
-/// first-neighbour distances. Damage moves atoms at random and averages out
-/// in a voxel; a reference that does not follow the crystal moves them all
-/// alike. Returns the largest and the atom-weighted mean over voxels of
-/// `size` with 30 or more sampled atoms (at most two million sampled).
+/// offset of a voxel's lattice atoms from their nearest sites. Damage moves
+/// atoms at random and averages out in a voxel; a reference that does not
+/// follow the crystal moves them all alike. Voxels of `size` with 30 or more
+/// sampled atoms count (at most two million sampled).
+///
+/// A dislocation moves the crystal on one side of its slip plane by up to
+/// half its Burgers vector, along it: one lattice still counts such a grain
+/// (a Wigner-Seitz count is unchanged by a translation of the crystal round
+/// a slip; the dislocation's own content is kept). A second lattice, a grain
+/// a few degrees off, moves atoms by a rotation, across its axis in every
+/// direction. So an offset within 15° of a slip ([`slip_directions`]) counts
+/// in `unslipped` and `far` only by its part across the slip.
 fn misfit(
     r: &dyn lattice::Reference,
     positions: &[Coord3],
     lattice_atoms: &[u32],
     size: f64,
     bond: f64,
-) -> (f64, f64) {
+) -> Misfit {
     let stride = (lattice_atoms.len() / 2_000_000).max(1);
     let mut vox: std::collections::BTreeMap<[i64; 3], (Coord3, usize)> = Default::default();
     for &k in lattice_atoms.iter().step_by(stride) {
@@ -1907,17 +1979,69 @@ fn misfit(
         }
         e.1 += 1;
     }
-    let (mut max, mut sum, mut n) = (0f64, 0f64, 0usize);
+    let slips = slip_directions(r.global());
+    let (mut sum, mut across, mut n, mut far) = (0f64, 0f64, 0usize, 0usize);
     for (s, c) in vox.values() {
         if *c < 30 {
             continue;
         }
-        let m = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt() / (*c as f64 * bond);
-        max = max.max(m);
-        sum += m * *c as f64;
+        let l = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+        let along = slips
+            .iter()
+            .map(|d| (s[0] * d[0] + s[1] * d[1] + s[2] * d[2]).abs())
+            .fold(0.0, f64::max);
+        // cos 15° = 0.966.
+        let off = if along >= 0.966 * l {
+            (l * l - along * along).max(0.0).sqrt()
+        } else {
+            l
+        };
+        let per = *c as f64 * bond;
+        sum += l / bond;
+        across += off / bond;
         n += c;
+        if off / per > 0.3 {
+            far += c;
+        }
     }
-    (max, if n > 0 { sum / n as f64 } else { 0.0 })
+    if n == 0 {
+        return Misfit {
+            mean: 0.0,
+            unslipped: 0.0,
+            far: 0.0,
+        };
+    }
+    Misfit {
+        mean: sum / n as f64,
+        unslipped: across / n as f64,
+        far: far as f64 / n as f64,
+    }
+}
+
+/// Unit directions of a lattice's shortest translations, up to 1.2 times the
+/// shortest: the Burgers vectors of its perfect dislocations and loops
+/// (a/2<111> and a<100> in BCC, a/2<110> in FCC, a in HCP).
+fn slip_directions(g: &lattice::AffineLattice) -> Vec<Coord3> {
+    let mut v: Vec<(Coord3, f64)> = Vec::new();
+    for a in -1i32..=1 {
+        for b in -1i32..=1 {
+            for c in -1i32..=1 {
+                for tr in &g.motif.translations {
+                    let x =
+                        g.t.mul_v([a as f64 + tr[0], b as f64 + tr[1], c as f64 + tr[2]]);
+                    let l = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+                    if l > 1e-9 {
+                        v.push((x.map(|y| y / l), l));
+                    }
+                }
+            }
+        }
+    }
+    let shortest = v.iter().map(|e| e.1).fold(f64::INFINITY, f64::min);
+    v.into_iter()
+        .filter(|e| e.1 < 1.2 * shortest)
+        .map(|e| e.0)
+        .collect()
 }
 
 /// Grain positions made contiguous by a walk over bonds, for a grain whose

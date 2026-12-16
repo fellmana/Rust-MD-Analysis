@@ -796,6 +796,138 @@ fn a_loop_wider_than_thirty_bonds_is_counted_as_one_region() {
     check(&v, &["auto", "local"], &[]);
 }
 
+/// Two pairs of grains 5° apart (`--misorient 5`; the polycrystal block
+/// above otherwise, each grain bent 2°). Segmentation at 5° merges one pair
+/// into one grain, which no lattice describes: a bent lattice fitted to it
+/// smoothly puts 43 % of its atoms over 0.3 bonds off their sites (40 % not
+/// along a slip), and counted against it auto fabricated 1404 vacancies and
+/// 2154 interstitials at no feature. It is refused, and the merged grain is
+/// counted locally: no interstitial is fabricated, though the boundary
+/// inside it, unknown to the census, still puts vacancies in its interior.
+/// At the default `--seg-threshold 2` the four grains are found and every
+/// count is exact.
+#[test]
+#[ignore = "expensive ground truth: run with --release --include-ignored"]
+fn grains_a_few_degrees_apart_are_not_counted_against_one_bent_lattice() {
+    if !has_python("numpy, scipy") {
+        return;
+    }
+    let v = score_with(
+        "gen_poly_ground_truth.py",
+        "misoriented",
+        &[
+            "--layout",
+            "fcc",
+            "--box",
+            "200",
+            "--seed",
+            "4",
+            "--misorient",
+            "5",
+            "--",
+            "--loops",
+            "8",
+            "--loop-radius",
+            "3",
+            "8",
+            "--voids",
+            "3",
+            "--vacancies",
+            "30",
+            "--divacancies",
+            "8",
+            "--dumbbells",
+            "15",
+            "--close",
+            "20",
+            "--gap",
+            "3",
+            "--bend",
+            "2",
+        ],
+        &[
+            ("merged", "--segment --seg-threshold 5"),
+            ("split", "--segment"),
+        ],
+    );
+    check(&v, &["split"], &[]);
+    let (sv, si) = spurious(&v, "merged");
+    assert!(
+        si <= 10,
+        "merged: {si} spurious interstitials ({sv} vacancies)"
+    );
+    let log = v["scores"]["merged"]["stderr"].as_str().unwrap_or("");
+    assert!(log.contains("more than one lattice"), "{log}");
+}
+
+/// Four grains each threaded by an interstitial loop its own size, whose
+/// rim passes through the grain's centre (`--threading 1`; the polycrystal
+/// block above otherwise, each grain bent 2°): the grain's boundaries cut
+/// the loop, and its rim is a dislocation line ending on them. The loop
+/// shifts a lens of the grain round its plane by up to half its Burgers
+/// vector, 12-18 % of its atoms more than 0.3 bonds, which a bent lattice
+/// must not take for a second grain. Its content, the loop's atoms more than
+/// 3 bonds inside the grain, is kept by one (bent) lattice to within 10 %:
+/// a Wigner-Seitz count spreads it over the lens, some of it into the
+/// boundary's zone, where it is not known. The local census sees none of it
+/// (an extra plane bounded by boundaries holds no site a coherent shell can
+/// find).
+#[test]
+#[ignore = "expensive ground truth: run with --release --include-ignored"]
+fn a_grain_threaded_by_a_loop_its_own_size_keeps_the_loops_content() {
+    if !has_python("numpy, scipy") {
+        return;
+    }
+    let v = score_with(
+        "gen_poly_ground_truth.py",
+        "threaded",
+        &[
+            "--layout",
+            "fcc",
+            "--box",
+            "200",
+            "--seed",
+            "4",
+            "--threading",
+            "1",
+            "--",
+            "--loops",
+            "6",
+            "--loop-radius",
+            "3",
+            "6",
+            "--voids",
+            "2",
+            "--vacancies",
+            "20",
+            "--divacancies",
+            "6",
+            "--dumbbells",
+            "10",
+            "--close",
+            "10",
+            "--gap",
+            "3",
+            "--bend",
+            "2",
+        ],
+        &[("auto", "--segment")],
+    );
+    // A dumbbell or a vacancy in the loop's lens can take one of its
+    // interstitials, or lose one to it.
+    check(
+        &v,
+        &["auto"],
+        &[("auto", "dumbbell", 0, 40), ("auto", "vacancy", 2, 2)],
+    );
+    let e = &v["scores"]["auto"]["by_kind"]["threading_interstitial_loop"];
+    let (want, got) = (e["I"].as_i64().unwrap(), e["dI"].as_i64().unwrap());
+    assert!(
+        got.abs() * 10 <= want,
+        "threading loops: {got} interstitials off their {want}"
+    );
+}
+
 /// Massively overlapping cascades (research data, not distributed;
 /// `RMDA_CASCADE_DIR`: one LAMMPS data file `data.lastframe-*` per metal,
 /// potential and run, each a periodic single crystal of whole cells that kept
