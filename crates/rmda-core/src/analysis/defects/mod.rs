@@ -753,8 +753,17 @@ pub fn run_typed(
                 &local_cfg,
                 par,
             );
-            if alt.is_ok() {
-                res = alt;
+            if let Ok((mut a, c)) = alt {
+                // The refused attempt's diagnostics: the local census walks
+                // no loops and measures no drift.
+                if let Ok((r, _)) = &res {
+                    a.walk_translations = r.walk_translations;
+                    a.unconserved_sites = a.unconserved_sites.or(r.unconserved_sites);
+                    if !a.lattice_drift.is_finite() {
+                        a.lattice_drift = r.lattice_drift;
+                    }
+                }
+                res = Ok((a, c));
             }
         }
         // A periodic single crystal counted locally whose V − I is far from
@@ -1520,6 +1529,13 @@ fn one_grain(
                         off_b.1
                     );
                     bent = Some(Box::new(b));
+                } else {
+                    eprintln!(
+                        "defects: grain {g}: bends and wraps round the box (lattice drift \
+                         {pd:.2} bonds), but a lattice bent periodically misfits it ({:.2} \
+                         bonds, over {MAX_BENT_MISFIT}): not counted against it",
+                        off_b.1
+                    );
                 }
             }
         }
