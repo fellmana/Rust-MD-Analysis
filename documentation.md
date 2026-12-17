@@ -3331,10 +3331,14 @@ passes, so a checkout without the data stays green.
 | `data.final-lastframe-{Al,W,Zr}-2000` | elemental MD frames after 2000 cascades of 5 keV at 300 K |
 | `lastframe-HEA-poly.data` | HEA polycrystal, 42,432 atoms, 4 FCC grains, 39 % of atoms non-crystalline; the OVITO grain-segmentation parity fixture |
 
-`RMDA_CASCADE_DIR`, used by `cascade_frames_count_as_periodic_single_crystals`
+`RMDA_CASCADE_DIR` (no default; not shipped with the code), used by
+`cascade_frames_count_as_periodic_single_crystals`
 (`crates/rmda-cli/tests/ground_truth.rs`): a directory of `data.lastframe-*` LAMMPS
-data files, each a periodic single crystal after massively overlapping cascades,
-which `--reference periodic` must count with V − I exactly 0.
+data files, elemental BCC, FCC and HCP metals with several potentials, each the
+frame after 2000 massively overlapping cascades of 5 keV at 300 K and a periodic
+single crystal of whole cells that kept its atoms, which `--reference periodic`
+must count with V − I exactly 0. Without the variable the test prints a skip line
+and passes.
 
 The OVITO per-atom expectations for the snapshots are captured with
 `tools/capture_cna.py`, `tools/capture_ptm.py` and `tools/gen_ptm_extras.py`;
