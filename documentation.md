@@ -73,7 +73,7 @@ $ pip install .
 
 ```console
 $ rmda --version
-rmda 0.1.0
+rmda 0.1.1
 $ rmda -h          # abridged
 RMDA (Rust MD Analysis): analysis of atomistic molecular-dynamics frames
 
@@ -3002,9 +3002,9 @@ Python is the number the CLI computes.
 ```console
 $ pip install rmda                 # a wheel; or `pip install .` in a checkout
 $ python -c 'import rmda; print(rmda.__version__)'
-0.1.0
+0.1.1
 $ rmda --version
-rmda 0.1.0
+rmda 0.1.1
 ```
 
 The package is the `rmda` Python package around the compiled extension
