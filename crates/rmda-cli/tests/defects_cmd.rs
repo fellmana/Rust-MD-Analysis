@@ -1892,3 +1892,32 @@ fn a_dislocation_pair_wider_than_half_the_box_counts_the_other_side() {
     assert_eq!(scalar(&out, "defects_grains_measured"), 2, "{tag}");
     assert_eq!(totals(&out), (0, outside as i64), "{tag}");
 }
+
+#[test]
+fn a_series_resumed_with_another_segmentation_mode_or_ptm_order_is_refused() {
+    // Both change the grains, so a rerun into the same --out with either
+    // changed would mix results: refused, as other settings are.
+    let dir = tempdir("resume_seg_mode");
+    let input = dir.join("slab.xyz");
+    std::fs::write(&input, slab(8, 8, 3.165, &[(2, 2, 2, 0)])).unwrap();
+    let out = dir.join("out");
+    let base = [
+        "defects",
+        input.to_str().unwrap(),
+        "--segment",
+        "--out",
+        out.to_str().unwrap(),
+    ];
+    let (o, e, ok) = rmda(&base);
+    assert!(ok, "{o}\n{e}");
+    let (o, e, ok) = rmda(&base);
+    assert!(ok, "the same settings resume: {o}\n{e}");
+    for extra in [["--seg-mode", "auto"], ["--ptm-order", "voronoi"]] {
+        let mut args = base.to_vec();
+        args.extend(extra);
+        let (_, e, ok) = rmda(&args);
+        assert!(!ok, "{extra:?} must be refused");
+        assert!(e.contains("settings"), "{extra:?}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

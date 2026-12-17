@@ -123,6 +123,22 @@ impl Default for SegConfig {
     }
 }
 
+impl SegConfig {
+    /// The segmentation a defect census uses by default (`rmda defects
+    /// --segment`, `rmda void --segment`, Python's `defects` and `void`):
+    /// a 2° merge threshold, so that grains a few degrees apart are not
+    /// counted against one lattice, and crystallites a split cuts grown back
+    /// by orientation, which puts a low-angle boundary where the lattice
+    /// turns (design §15.2).
+    pub fn for_defects() -> Self {
+        Self {
+            threshold: 2.0,
+            regrow: Regrow::Orientation,
+            ..Self::default()
+        }
+    }
+}
+
 /// One grain.
 #[derive(Debug, Clone)]
 pub struct GrainInfo {

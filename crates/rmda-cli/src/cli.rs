@@ -441,7 +441,7 @@ pub(crate) enum Cmd {
         /// Input file (dump/xyz/data/extxyz).
         #[arg(value_name = "FILE")]
         file: Option<PathBuf>,
-        /// Bond cutoff in Å. Ignored when `--knear` is given.
+        /// Bond cutoff in Å. Give one criterion: `--cutoff` with `--knear` is an error.
         #[arg(long)]
         cutoff: Option<f64>,
         /// Bond each atom to its k nearest instead of using a cutoff.

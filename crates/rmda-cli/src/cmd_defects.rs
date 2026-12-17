@@ -1153,6 +1153,18 @@ pub(crate) fn settings_signature(a: &DefectsArgs) -> String {
             }
             _ => "",
         }
+        // Only when not the default, as above.
+        + match &a.segment {
+            Some(s) if s.mode != rmda_core::analysis::grain_seg::SegMode::Crystallite => {
+                " seg_mode=auto"
+            }
+            _ => "",
+        }
+        + if a.ptm_order != rmda_core::analysis::ptm::NeighbourOrder::Distance {
+            " ptm_order=voronoi"
+        } else {
+            ""
+        }
 }
 
 fn print_summary(out: &FrameOutput) {

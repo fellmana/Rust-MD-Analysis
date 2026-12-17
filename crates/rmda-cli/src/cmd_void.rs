@@ -524,7 +524,7 @@ pub(crate) fn method_a(ctx: &Ctx) -> Result<()> {
         resolve_ambiguous: false,
         dhcp: *dhcp,
         ptm_order: ptm_order(None, false),
-        segment: segment.then(rmda_core::analysis::grain_seg::SegConfig::default),
+        segment: segment.then(rmda_core::analysis::grain_seg::SegConfig::for_defects),
         cluster_cutoff: None,
         non_lattice: false,
         gb_atoms: false,

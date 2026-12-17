@@ -491,6 +491,21 @@ fn each_grain_of_a_bicrystal_counts_its_voids() {
         assert!(ok, "{out2}\n{err2}");
         assert_eq!(value(&out2, "voids"), 2.0, "{out2}\n{err2}");
         assert_eq!(value(&out2, "void_sites"), (removed[0] + removed[1]) as f64);
+        // ...with the segmentation `rmda defects --segment` uses by default:
+        // a 2° merge threshold and orientation regrowth (the series records
+        // it in run.txt).
+        let series = dir.join(format!("series-{sigma}"));
+        let (out3, err3, ok) = rmda(&[
+            "void",
+            input.to_str().unwrap(),
+            "--segment",
+            "--out",
+            series.to_str().unwrap(),
+        ]);
+        assert!(ok, "{out3}\n{err3}");
+        let run = std::fs::read_to_string(series.join("run.txt")).unwrap();
+        assert!(run.contains("segment=Some((2.0,"), "{run}");
+        assert!(run.contains("seg_regrow=orientation"), "{run}");
     }
 }
 

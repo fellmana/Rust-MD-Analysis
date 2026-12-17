@@ -3437,7 +3437,7 @@ fn void_a(
     };
     let settings = FrameSettings {
         source,
-        segment: segment.then(SegConfig::default),
+        segment: segment.then(SegConfig::for_defects),
         ptm: PtmSettings {
             rmsd_cutoff: 0.1,
             dhcp: false,
