@@ -103,7 +103,34 @@ fn run_config(
     dry_run: bool,
     shard: Option<(usize, usize)>,
 ) -> Result<()> {
-    // Options given to `rmda run` itself win over the config's.
+    // `--threads`, `--profile` and `--mem-limit` given to `rmda run` itself
+    // win over the config's. Any other global option would be dropped, so it
+    // is refused with where it belongs instead.
+    let ignored: Vec<&str> = [
+        ("input", outer.input.is_some()),
+        ("output", outer.output.is_some()),
+        ("memreport", outer.memreport),
+        ("xyz_origin", outer.xyz_origin != XyzOriginArg::Native),
+        ("skip_columns", outer.skip_columns.is_some()),
+        ("atom_style", outer.atom_style.is_some()),
+        ("keep_general", outer.keep_general),
+        ("frame", outer.frame.is_some()),
+        ("start", outer.start.is_some()),
+        ("end", outer.end.is_some()),
+        ("stride", outer.stride != 1),
+        ("cell", outer.cell.is_some()),
+        ("pbc", outer.pbc.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(k, given)| given.then_some(k))
+    .collect();
+    if let Some(k) = ignored.first() {
+        return Err(rmda_core::error::Error::usage(format!(
+            "--{} is not passed on by `rmda run`: set it in the config's [run] section \
+             or with --set run.{k}=...",
+            k.replace('_', "-")
+        )));
+    }
     let mut sets = sets.to_vec();
     if outer.threads != 0 {
         sets.push(format!("run.threads={}", outer.threads));
@@ -247,8 +274,8 @@ impl Ctx<'_> {
         let _t_read = rmda_core::prof::StageTimer::start("io.read_frames");
         let mut f = rmda_core::io::read_frame_windowed_with(
             path,
-            cli.start.or(cli.frame),
-            cli.end,
+            cli.window_start(),
+            cli.window_end(),
             cli.stride,
             &read_options(cli, true),
         )?;

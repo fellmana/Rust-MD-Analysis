@@ -32,28 +32,26 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
             "method B (--experimental) measures one file; series mode (--out) is method A",
         ));
     }
-    run_void_b(
-        cli,
-        &VoidArgs {
-            experimental: *experimental,
-            lattice: *lattice,
-            nn_distance: *nn_distance,
-            reference: reference.clone(),
-            map: *map,
-            region: region.clone(),
-            samples: *samples,
-            seed: *seed,
-            epsilon: *epsilon,
-            epsilons: epsilons.clone(),
-            strain: *strain,
-            strain_spacing: *strain_spacing,
-            strain_sigma: *strain_sigma,
-            excess: *excess,
-            thermal_window: *thermal_window,
-        },
-        &load_frame()?,
-    )?;
-    Ok(())
+    let a = VoidArgs {
+        experimental: *experimental,
+        lattice: *lattice,
+        nn_distance: *nn_distance,
+        reference: reference.clone(),
+        map: *map,
+        region: region.clone(),
+        samples: *samples,
+        seed: *seed,
+        epsilon: *epsilon,
+        epsilons: epsilons.clone(),
+        strain: *strain,
+        strain_spacing: *strain_spacing,
+        strain_sigma: *strain_sigma,
+        excess: *excess,
+        thermal_window: *thermal_window,
+    };
+    // Refused before the frame is read.
+    check_void_args(&a)?;
+    run_void_b(cli, &a, &load_frame()?)
 }
 
 /// Arguments of the `void` subcommand, grouped so the gate checks and the
@@ -137,13 +135,7 @@ pub(crate) fn run_void_b(cli: &Cli, a: &VoidArgs, f: &rmda_core::data::frame::Fr
     // primitive cell rather than the declared lattice assumed onto someone else's box.
     let ref_frame = match &a.reference {
         Some(p) => {
-            let rframes = read_frames(p)?;
-            let rf = rframes.into_iter().next().ok_or_else(|| {
-                rmda_core::error::Error::invalid(format!(
-                    "{} contains no frames to use as a reference",
-                    p.display()
-                ))
-            })?;
+            let rf = read_reference_frame(cli, p)?;
             eprintln!("reference: {} atom(s) from {}", rf.natoms(), p.display());
             Some(rf)
         }
@@ -352,7 +344,6 @@ pub(crate) fn run_void_b(cli: &Cli, a: &VoidArgs, f: &rmda_core::data::frame::Fr
             );
         }
     }
-    let _ = cli;
     Ok(())
 }
 

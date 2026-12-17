@@ -1618,7 +1618,7 @@ layers become three grains and are each counted.
 | `--shard I/N` | with `--out`: run shard I of N (from 0) of the ordered frames, e.g. one SLURM array task each; `rmda merge` joins them (§3.18) |
 | `--defects-xyz` | with `--out`: also write each file's `vacancies.xyz` and `interstitials.xyz` under `defects/`, laid out by `--defects-layout` |
 | `--defects-layout dirs\|files\|append` | with `--out`, implies `--defects-xyz`. `dirs` (default): `defects/<index>/vacancies.xyz`. `files`: `defects/vacancies-<index>.xyz`. `append`: one `defects/vacancies.xyz` with every frame in turn, which OVITO reads as a trajectory. Each frame's comment line carries `index=<index>` |
-| `--elements E1 E2 …` | element of atom types 1, 2, … for the species column of `interstitials.xyz` and `non_lattice.xyz`. Types not named take the file's own labels, then the element whose standard atomic weight matches the type's mass in a data file's `Masses` section (`183.84` → W, `50.9415` → V), else `X` |
+| `--elements E1 E2 …` or `E1,E2,…` | element of atom types 1, 2, … for the species column of `interstitials.xyz` and `non_lattice.xyz`; space-separated names take every word up to the next option, so before the input file use the comma form. Types not named take the file's own labels, then the element whose standard atomic weight matches the type's mass in a data file's `Masses` section (`183.84` → W, `50.9415` → V), else `X` |
 | `--non-lattice-atoms` | also write `non_lattice.xyz` beside the defect files, and a `non_lattice_shell` column in `vacancies.xyz`; needs `--defects`, or `--out` with `--defects-xyz` |
 | `--gb-atoms` | also write `gb_atoms.xyz` beside the defect files: the atoms of the grain-boundary zone the `gb_*` counts are taken over, with their grain; needs `--defects`, or `--out` with `--defects-xyz`; not with `--ws-reference` |
 | `--overwrite` | with `--out`: discard the existing tables instead of resuming |
@@ -2871,7 +2871,7 @@ srun rmda run polycrystal.toml --threads $SLURM_CPUS_PER_TASK
   off); an array is one value per occurrence for a repeatable option (`region`) and the values of
   one occurrence for a multi-value one (`cell = [100, 100, 100]`).
 - **Paths** in the config (input files, `out`, `ws_reference`, ...) are relative to the config
-  file. Options given to `rmda run` itself win: `--threads`, `--profile`.
+  file. Options given to `rmda run` itself win: `--threads`, `--profile`, `--mem-limit`; any other global option given there is refused, as `rmda run` would not pass it on (set it in `[run]` or with `--set run.KEY=...`).
 - **Series** (`out = "..."`) behave as `rmda defects --out` / `rmda void --out`: resume, the settings
   check (`run.txt`) and `overwrite`.
 - **Report.** Every run writes `report.json` in its `out` directory (else `<config>.report.json`

@@ -292,7 +292,7 @@ fn find_shards(out: &Path) -> Result<Vec<Shard>> {
     }
     let mut shards = Vec::with_capacity(n);
     let mut last: Option<i64> = None;
-    for (i, (_, dir)) in found {
+    for (_, (_, dir)) in found {
         let text = std::fs::read_to_string(dir.join("shard.txt"))
             .map_err(|e| Error::invalid(format!("{}: {e}", dir.join("shard.txt").display())))?;
         let mut frames = Vec::new();
@@ -321,7 +321,6 @@ fn find_shards(out: &Path) -> Result<Vec<Shard>> {
             }
             last = frames.last().map(|f| f.0);
         }
-        let _ = i;
         shards.push(Shard { dir, frames });
     }
     Ok(shards)

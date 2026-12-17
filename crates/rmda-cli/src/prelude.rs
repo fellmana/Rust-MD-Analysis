@@ -20,6 +20,6 @@ pub(crate) use rmda_core::data::property::PropertyStore;
 pub(crate) use rmda_core::data::Frame;
 pub(crate) use rmda_core::error::Result;
 pub(crate) use rmda_core::exec::Par;
-pub(crate) use rmda_core::io::{read_frames, Format};
+pub(crate) use rmda_core::io::Format;
 pub(crate) use rmda_core::neighbor::cell_list::CellList;
 pub(crate) use std::path::{Path, PathBuf};

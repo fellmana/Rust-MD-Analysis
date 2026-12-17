@@ -293,12 +293,10 @@ pub fn run_series(
     let ws = cmd_defects::prepare_ws(a, par)?;
     let mut tracker = Tracker::new();
     // The frame before the first one to do seeds the tracking, as in `rmda
-    // defects`: resuming, the last finished frame (its stable ids are in
-    // grains.csv); a shard starting fresh, the frame before its block.
+    // defects` (`cmd_defects::tracking_seed`).
     let mut prev_labels: Option<Vec<(i64, i32)>> = None;
     if tracking {
-        let last_done = items.iter().rev().find(|(k, _)| done.contains(k));
-        if let Some((k, p)) = last_done.or(lead_in.as_ref()) {
+        if let Some((k, p)) = cmd_defects::tracking_seed(&items, &done, lead_in.as_ref()) {
             eprintln!(
                 "series: segmenting {} to continue grain tracking",
                 p.display()
@@ -546,8 +544,8 @@ pub(crate) fn method_a(ctx: &Ctx) -> Result<()> {
             let read = |p: &std::path::Path| -> Result<Frame> {
                 let mut f = rmda_core::io::read_frame_windowed_with(
                     p,
-                    cli.start.or(cli.frame),
-                    cli.end,
+                    cli.window_start(),
+                    cli.window_end(),
                     cli.stride,
                     &read_options(cli, true),
                 )?;

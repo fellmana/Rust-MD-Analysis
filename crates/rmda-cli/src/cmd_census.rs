@@ -27,5 +27,6 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
     for (name, v) in &summary.scalars {
         println!("{name}: {v}");
     }
+    write_props(cli, f, &out)?;
     Ok(())
 }

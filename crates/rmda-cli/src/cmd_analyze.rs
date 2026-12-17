@@ -227,7 +227,7 @@ pub(crate) fn run_analyze(cli: &Cli, path: &Path, a: &AnalyzeArgs, par: &Par) ->
     // Pull the window by hand so the parse (which `for` would perform in its own
     // hidden `next()` call) lands inside the `io.read_frames` timer; a body-side
     // timer around `res?` measures only the unwrap and reports zero.
-    let mut wit = rmda_core::io::windowed(it, cli.start.or(cli.frame), cli.end, cli.stride);
+    let mut wit = rmda_core::io::windowed(it, cli.window_start(), cli.window_end(), cli.stride);
     loop {
         let _t_read = rmda_core::prof::StageTimer::start("io.read_frames");
         let res = wit.next();

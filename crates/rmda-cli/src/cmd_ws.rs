@@ -42,6 +42,17 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
         ));
     }
     let ws: Box<dyn Analysis> = if *fit_self {
+        if cutoff.is_some() {
+            return Err(rmda_core::error::Error::invalid(
+                "--cutoff only applies to --reference: --self fits the spacing",
+            ));
+        }
+        if *map != MapArg::None {
+            return Err(rmda_core::error::Error::invalid(
+                "--map only applies to --reference: --self fits its lattice in \
+                     the frame's own cell",
+            ));
+        }
         let seed = orientation.as_ref().map(|q| [q[0], q[1], q[2], q[3]]);
         let mut opts = rmda_core::lattice::fit::FitOptions {
             seed_orientation: seed,
@@ -75,14 +86,8 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
             ));
         }
         let _t = rmda_core::prof::StageTimer::start("io.read_reference_frame");
-        let rframes = read_frames(refpath)?;
+        let rf = read_reference_frame(cli, refpath)?;
         drop(_t);
-        let rf = rframes.first().ok_or_else(|| {
-            rmda_core::error::Error::invalid(format!(
-                "{} contains no frames to use as a reference",
-                refpath.display()
-            ))
-        })?;
         eprintln!(
             "reference: {} atom(s) from {}",
             rf.natoms(),
@@ -158,7 +163,8 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
         None
     } else {
         let _t = rmda_core::prof::StageTimer::start("cell_list.build");
-        Some(CellList::build(&f.cell, &f.particles.positions, 1.0)?)
+        let r = ws.cutoffs().into_iter().fold(0.0, f64::max);
+        Some(CellList::build(&f.cell, &f.particles.positions, r)?)
     };
     let nk = NeighborhoodContext {
         cell: shared.as_ref(),
@@ -178,7 +184,7 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
     if let Some(dir) = defects {
         let Some(dump) = ws.take_defects() else {
             return Err(rmda_core::error::Error::invalid(
-                "--defects was given but this analysis kept no site detail; \\
+                "--defects was given but this analysis kept no site detail; \
                      nothing to write",
             ));
         };

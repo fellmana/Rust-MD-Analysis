@@ -77,7 +77,7 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
         .into_frames()?;
     let mut n = 0usize;
     let mut first_atoms = 0usize;
-    for res in rmda_core::io::windowed(it, cli.start.or(cli.frame), cli.end, cli.stride) {
+    for res in rmda_core::io::windowed(it, cli.window_start(), cli.window_end(), cli.stride) {
         let mut f = res?;
         apply_stated_cell(cli, &mut f)?;
         if *reduce_tilt {

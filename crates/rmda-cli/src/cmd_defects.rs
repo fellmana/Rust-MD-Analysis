@@ -653,15 +653,14 @@ pub fn run_series(
     // An explicit reference is read, labelled and indexed once for the series.
     let ws = prepare_ws(a, par)?;
     let settings = frame_settings(a)?;
-    // The frame before the first one to do: its grains seed the tracking.
-    // Resuming, the last finished frame (its stable ids are in grains.csv);
-    // a shard starting fresh, the frame before its block. Only PTM and
+    // The frame before the first one to do: its grains seed the tracking
+    // (`tracking_seed`): resuming, a finished frame (its stable ids are in
+    // grains.csv); a shard starting fresh, the frame before its block. Only PTM and
     // segmentation run on it. An explicit reference's grains are its own and
     // need no tracking.
     let mut prev_labels: Option<Vec<(i64, i32)>> = None;
     if tracking {
-        let last_done = items.iter().rev().find(|(k, _)| done.contains(k));
-        if let Some((k, p)) = last_done.or(lead_in.as_ref()) {
+        if let Some((k, p)) = tracking_seed(&items, &done, lead_in.as_ref()) {
             eprintln!(
                 "series: segmenting {} to continue grain tracking",
                 p.display()
@@ -1102,6 +1101,21 @@ pub(crate) fn open_table(
     Ok(w)
 }
 
+/// The frame whose grains seed a series' tracking: the one before the first
+/// frame still to do (finished, so its stable ids are in grains.csv), or the
+/// shard's lead-in when the first frame is to do. `None` when every frame is
+/// done.
+pub(crate) fn tracking_seed<'a>(
+    items: &'a [(i64, PathBuf)],
+    done: &BTreeSet<i64>,
+    lead_in: Option<&'a (i64, PathBuf)>,
+) -> Option<&'a (i64, PathBuf)> {
+    match items.iter().position(|(k, _)| !done.contains(k))? {
+        0 => lead_in,
+        i => Some(&items[i - 1]),
+    }
+}
+
 /// `<file_index>,<file name>,`: the key every series row starts with.
 pub(crate) fn series_prefix(k: i64, p: &Path) -> String {
     let name = p
@@ -1145,8 +1159,8 @@ pub(crate) fn settings_signature(a: &DefectsArgs) -> String {
         None => String::new(),
     } + if a.antisites { " antisites=true" } else { "" }
         // Only for orientation, so a flood run keeps the signature runs had
-        // when flood was the default, and a series resumed from one of those
-        // under the new default starts over.
+        // when flood was the default; a series begun under flood and resumed
+        // under the new default is refused as other settings.
         + match &a.segment {
             Some(s) if s.regrow == rmda_core::analysis::grain_seg::Regrow::Orientation => {
                 " seg_regrow=orientation"
@@ -1806,14 +1820,7 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
     let ws = match ws_reference {
         Some(p) => {
             let _t = rmda_core::prof::StageTimer::start("io.read_reference_frame");
-            let mut rf = rmda_core::io::read_frame_windowed_with(
-                p,
-                None,
-                None,
-                1,
-                &read_options(cli, true),
-            )?;
-            apply_stated_cell(cli, &mut rf)?;
+            let rf = read_reference_frame(cli, p)?;
             eprintln!("ws reference: {} atom(s) from {}", rf.natoms(), p.display());
             Some(cmd_defects::WsArgs {
                 path: p.clone(),
@@ -1844,7 +1851,7 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
             min_size: *seg_min_size,
             stacking_faults: *seg_stacking_faults == StackingFaults::Merge,
             regrow: seg_regrow.to_regrow(),
-            ..Default::default()
+            ..rmda_core::analysis::grain_seg::SegConfig::for_defects()
         }),
         cluster_cutoff: *cluster_cutoff,
         non_lattice: *non_lattice_atoms,
@@ -1861,8 +1868,8 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
             let read = |p: &std::path::Path| -> Result<Frame> {
                 let mut f = rmda_core::io::read_frame_windowed_with(
                     p,
-                    cli.start.or(cli.frame),
-                    cli.end,
+                    cli.window_start(),
+                    cli.window_end(),
                     cli.stride,
                     &read_options(cli, true),
                 )?;

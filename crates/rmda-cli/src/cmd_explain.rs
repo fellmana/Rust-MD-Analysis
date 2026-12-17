@@ -10,7 +10,7 @@ use std::io::Read;
 /// Measured peak anonymous memory per atom of a defect census (design
 /// §16.8, §24): 193 B/atom for thin film frame 999 under `auto` (1.11 GB,
 /// 5.76M atoms), 245 B/atom under `local` (1.41 GB); the 128M frame peaks
-/// near 170 B/atom. Small frames add a few hundred MB of fixed cost.
+/// near 170 B/atom. The range bounds them from above. Small frames add a few hundred MB of fixed cost.
 const DEFECTS_BYTES_PER_ATOM: (f64, f64) = (190.0, 250.0);
 const FIXED_BYTES: f64 = 0.3e9;
 
@@ -123,8 +123,8 @@ pub(crate) fn command(config: &Path, sets: &[String]) -> Result<()> {
         let (lo_b, hi_b) = DEFECTS_BYTES_PER_ATOM;
         let est = |b: f64| (largest as f64 * b + FIXED_BYTES) / 1e9;
         println!(
-            "memory:  ~{:.1}-{:.1} GB peak per frame for {largest} atoms (measured {:.0}-{:.0} \
-             B/atom on 5.8M- and 128M-atom frames, plus ~{:.1} GB fixed); one frame is held \
+            "memory:  ~{:.1}-{:.1} GB peak per frame for {largest} atoms ({:.0}-{:.0} B/atom, \
+             bounding runs measured on 5.8M- and 128M-atom frames, plus ~{:.1} GB fixed); one frame is held \
              at a time{}",
             est(lo_b),
             est(hi_b),

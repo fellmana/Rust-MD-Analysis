@@ -797,6 +797,10 @@ fn defect_files_name_types_by_elements_given_else_by_mass() {
         species(&["--elements", "Nb", "Ta"]),
         ["Nb", "Ta"].map(str::to_owned).into()
     );
+    assert_eq!(
+        species(&["--elements", "Nb,Ta"]),
+        ["Nb", "Ta"].map(str::to_owned).into()
+    );
 }
 
 #[test]

@@ -31,6 +31,17 @@ pub(crate) fn shared_cell_list(
 /// `--pbc` on its own overrides the periodicity a file carries, which is how a
 /// file with a box is read as the free system it may also be. Neither is an
 /// error on a file that already agrees: the file's own answer simply stands.
+/// A reference frame: the first frame of `path`, read with the same options
+/// as the analysed input (`--skip-columns`, `--atom-style`, `--keep-general`)
+/// and with `--cell`/`--pbc` applied, without reading the rest of a
+/// trajectory.
+pub(crate) fn read_reference_frame(cli: &Cli, path: &std::path::Path) -> Result<Frame> {
+    let mut f =
+        rmda_core::io::read_frame_windowed_with(path, None, None, 1, &read_options(cli, true))?;
+    apply_stated_cell(cli, &mut f)?;
+    Ok(f)
+}
+
 pub(crate) fn apply_stated_cell(cli: &Cli, f: &mut Frame) -> Result<()> {
     let Some(edges) = cli.cell.as_deref() else {
         if let Some(p) = cli.pbc {
@@ -107,8 +118,9 @@ pub(crate) fn default_region(cell: &rmda_core::cell::UnitCell, nn: f64) -> [(f64
     let (lo, hi) = cell.bounds();
     (0..3)
         .map(|d| {
-            // Half a box when the box is smaller than two bonds, so a tiny cell is
-            // still measurable rather than inverting.
+            // A quarter of the box from each side when the box is smaller than
+            // four bonds, so a tiny cell is still measurable rather than
+            // inverting.
             let inset = (nn).min((hi[d] - lo[d]) / 4.0);
             (lo[d] + inset, hi[d] - inset)
         })

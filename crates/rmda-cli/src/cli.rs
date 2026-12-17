@@ -82,7 +82,7 @@ pub(crate) struct Cli {
     pub(crate) keep_general: bool,
 
     /// Process only this frame index (0-based).
-    #[arg(long, global = true)]
+    #[arg(long, global = true, conflicts_with_all = ["start", "end"])]
     pub(crate) frame: Option<usize>,
 
     /// Start frame index (0-based).
@@ -133,6 +133,18 @@ pub(crate) struct Cli {
 
     #[command(subcommand)]
     pub(crate) cmd: Cmd,
+}
+
+impl Cli {
+    /// The read window's first frame: `--frame k` or `--start`.
+    pub(crate) fn window_start(&self) -> Option<usize> {
+        self.frame.or(self.start)
+    }
+
+    /// The read window's end (exclusive): `--frame k` reads `[k, k+1)`.
+    pub(crate) fn window_end(&self) -> Option<usize> {
+        self.frame.map(|k| k + 1).or(self.end)
+    }
 }
 
 /// `--mem-limit`: bytes, or a number with a K, M, G or T suffix (powers of
@@ -683,7 +695,8 @@ pub(crate) enum Cmd {
     /// interstitials by nearest-site occupancy. Every count conserves atoms:
     /// vacancies - interstitials = sites - atoms, separately for grain interiors
     /// and the grain-boundary zone. Grains come from `--region` expressions, an
-    /// input column (`--grain-column`), or the whole frame as one grain.
+    /// input column (`--grain-column`), segmentation (`--segment`), or the
+    /// whole frame as one grain.
     Defects {
         /// Input file(s) (dump/xyz/data/extxyz); several need --out.
         #[arg(value_name = "FILE")]
@@ -692,19 +705,22 @@ pub(crate) enum Cmd {
         /// name) and append long-format tables to this directory: summary.csv,
         /// grains.csv, clusters.csv and, with --segment, grain_events.csv. A rerun
         /// skips files already done.
-        #[arg(long, value_name = "DIR")]
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["table", "defects"])]
         out: Option<PathBuf>,
         /// With --out: also write each frame's vacancies.xyz and
         /// interstitials.xyz (and non_lattice.xyz, gb_atoms.xyz) under
         /// <out>/defects/, laid out by --defects-layout.
-        #[arg(long)]
+        #[arg(long, requires = "out")]
         defects_xyz: bool,
         /// Element of each atom type, in type order (`--elements V W` makes
         /// type 1 V and type 2 W), for the species column of interstitials.xyz
         /// and non_lattice.xyz. Types not named take the file's own labels, then
         /// the element whose standard atomic weight matches the type's mass in a
-        /// data file's Masses section (183.84 is W), else X.
-        #[arg(long, value_name = "ELEMENT", num_args = 1..)]
+        /// data file's Masses section (183.84 is W), else X. Space-separated
+        /// names take every word up to the next option, the input file
+        /// included, so before the file write them comma-separated
+        /// (`--elements V,W`).
+        #[arg(long, value_name = "ELEMENT", num_args = 1.., value_delimiter = ',')]
         elements: Vec<String>,
         /// With --out: how each frame's defect files are laid out under
         /// <out>/defects/. Giving it implies --defects-xyz.
@@ -722,7 +738,8 @@ pub(crate) enum Cmd {
         /// Also write gb_atoms.xyz beside the defect files: every atom in the
         /// grain-boundary zone the census counts gb_vacancies and
         /// gb_interstitials over (within --boundary-width of an atom of
-        /// another grain, or in no grain), with its grain's id (stable with
+        /// another grain or of a grain's seam with its own periodic image, or
+        /// in no grain), with its grain's id (stable with
         /// --segment in a series; -1 for no grain).
         ///
         /// Needs `--defects DIR`, or `--out DIR` with `--defects-xyz`; not
@@ -730,7 +747,7 @@ pub(crate) enum Cmd {
         #[arg(long)]
         gb_atoms: bool,
         /// With --out: discard existing tables instead of resuming.
-        #[arg(long)]
+        #[arg(long, requires = "out")]
         overwrite: bool,
         /// With --out: run shard I of N (counted from 0), e.g. one SLURM array
         /// task each (`--shard $SLURM_ARRAY_TASK_ID/$SLURM_ARRAY_TASK_COUNT`).
@@ -842,26 +859,31 @@ pub(crate) enum Cmd {
         /// this merge, degrees. 2 (not `rmda segment`'s 5): a grain merged with
         /// a neighbour a few degrees away holds two lattices and cannot be
         /// counted against either.
-        #[arg(long, default_value_t = 2.0, value_name = "DEG")]
+        #[arg(long, default_value_t = 2.0, value_name = "DEG", requires = "segment")]
         seg_threshold: f64,
         /// Segmentation: grains smaller than this dissolve into their neighbours.
-        #[arg(long, default_value_t = 100, value_name = "ATOMS")]
+        #[arg(
+            long,
+            default_value_t = 100,
+            value_name = "ATOMS",
+            requires = "segment"
+        )]
         seg_min_size: usize,
         /// Segmentation: stacking-fault and twin planes. `merge` keeps an FCC
         /// grain with a fault whole, but one lattice cannot count both sides of
         /// a fault that crosses the grain (the grain is gated); `separate` splits
         /// it there.
-        #[arg(long, value_enum, default_value_t = StackingFaults::Merge)]
+        #[arg(long, value_enum, default_value_t = StackingFaults::Merge, requires = "segment")]
         seg_stacking_faults: StackingFaults,
         /// Segmentation: merge algorithm (see `rmda segment --mode`).
-        #[arg(long, value_enum, default_value_t = SegModeArg::Crystallite)]
+        #[arg(long, value_enum, default_value_t = SegModeArg::Crystallite, requires = "segment")]
         seg_mode: SegModeArg,
         /// Segmentation: how a crystallite cut by the split step is grown back
         /// (see `rmda segment --regrow`). `orientation`, the default here (not
         /// `rmda segment`'s `flood`), places a low-angle boundary where the
         /// lattice turns: a misplaced one leaves part of a grain counted
         /// against its neighbour's lattice. `flood` is faster.
-        #[arg(long, value_enum, default_value_t = RegrowArg::Orientation)]
+        #[arg(long, value_enum, default_value_t = RegrowArg::Orientation, requires = "segment")]
         seg_regrow: RegrowArg,
         /// PTM neighbour order: `distance`, or `voronoi` as OVITO. Default:
         /// `voronoi` with `--segment --seg-mode auto`, else `distance`.
@@ -1166,7 +1188,11 @@ pub(crate) enum Cmd {
         #[arg(long, value_name = "ANGSTROM", conflicts_with = "experimental")]
         patch_size: Option<f64>,
         /// Method A: explicit-reference sites, as `rmda defects --ws-reference`.
-        #[arg(long, value_name = "FILE", conflicts_with_all = ["experimental", "patch_size"])]
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with_all = ["experimental", "patch_size", "site_reference"]
+        )]
         ws_reference: Option<PathBuf>,
         /// Method A: with --ws-reference, as `rmda defects --ws-affine`.
         #[arg(long, value_enum, default_value_t = WsAffineArg::Off, requires = "ws_reference")]
@@ -1416,9 +1442,11 @@ impl PtmTypeArg {
         }
     }
 
-    /// The five first-shell structures. Grain segmentation has
-    /// no `--types` flag: the point group it uses comes from the structure type
-    /// PTM assigned, so narrowing the set would change which grains can exist.
+    /// The five first-shell structures, for `rmda grain-boundaries`' PTM
+    /// (it has no `--types` flag: the point group its labelling uses comes
+    /// from the structure type PTM assigned, so narrowing the set would change
+    /// which grains can exist). `rmda segment` and `rmda defects` run PTM with
+    /// OVITO's default set (FCC, HCP, BCC).
     pub(crate) fn all_flags() -> u32 {
         check::FCC | check::HCP | check::BCC | check::ICO | check::SC
     }

@@ -38,8 +38,9 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
     // Neither mode has a usable default. A cutoff that is too large
     // percolates the whole frame into one cluster and too small splits it
     // into one cluster per atom; both are plausible-looking answers to a
-    // question nobody asked. Requiring one of the two flags is the same
-    // call `Grains::resolve_cutoff` makes when PTM has not run.
+    // question nobody asked. Requiring a criterion (--cutoff, --knear or
+    // --pair-cutoff) is the same call `Grains::resolve_cutoff` makes when PTM
+    // has not run.
     let analysis = match (cutoff, knear) {
         (None, None) if !pair_cutoff.is_empty() => ClusterAnalysis {
             mode: ClusterMode::PairCutoffs {
@@ -61,9 +62,9 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
             min_size: *min_size,
             ..options
         },
-        // `conflicts_with` should have caught this, but a subcommand that
-        // silently picks one of two contradictory requests is worse than
-        // one that refuses.
+        // No criterion given (two at once are refused by `conflicts_with`,
+        // and refused here too: a subcommand that silently picks one of two
+        // contradictory requests is worse than one that refuses).
         _ => {
             return Err(rmda_core::error::Error::usage(
                 "cluster needs --cutoff, --knear or --pair-cutoff",
