@@ -31,7 +31,8 @@
 //!    nearest along bonds (step 1) through unassigned atoms, distance = summed
 //!    bond lengths.
 //!
-//! Serial from step 2 on (as in OVITO), deterministic for any thread count.
+//! Serial from step 2 on (as in OVITO) except the graph edges of step 3, which
+//! run in parallel chunks; deterministic for any thread count.
 
 use crate::analysis::orient;
 use crate::analysis::ptm::{structure, PtmAtom};

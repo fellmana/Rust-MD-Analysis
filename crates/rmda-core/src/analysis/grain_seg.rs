@@ -172,7 +172,8 @@ pub struct Segmentation {
     /// Crystallites cut into pieces because they spanned more than half the
     /// merge threshold (counted once per round).
     pub split_crystallites: usize,
-    /// How the split crystallites were grown back (`Flood` when none was).
+    /// How split crystallites are grown back: the configured mode, reported
+    /// whether or not any was split (see `split_crystallites`).
     pub regrow: Regrow,
     /// Atoms that took a grain in the adoption pass.
     pub adopted: usize,

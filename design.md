@@ -1227,7 +1227,7 @@ lattice constant and volume columns.
 `--threshold`, `--core-angle` and `--min-bonds` do not apply; `segment_merge_threshold` reports the
 threshold (OVITO's `GrainSegmentation.auto_merge_threshold`, a log distance, not an angle). Grains report
 `crystallites = 1`; `segment_crystallites` is the cluster count after the cut. Serial from step 2 on, as
-OVITO; deterministic for any thread count. Memory: bonds 16 B and graph adjacency ~24 B per crystalline
+OVITO, except step 3's graph edges (parallel chunks); deterministic for any thread count. Memory: bonds 16 B and graph adjacency ~24 B per crystalline
 bond plus a list header per atom. **Measured** on thin film 999 (`defects --segment --seg-mode auto
 --reference local`, loaded machine): node pair sampling 19.4 s, bonds + edges + adoption 8.4 s, PTM
 (Voronoi order) 56 s; 3:42 wall and 4.1 GB peak RSS against 2:27 and 1.2 GB for the default.

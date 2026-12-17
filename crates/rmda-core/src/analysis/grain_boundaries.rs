@@ -39,7 +39,6 @@
 //! boundary class. The property is registered and the census is reported.
 
 use crate::analysis::{Analysis, AnalysisContext};
-use crate::data::frame::Frame;
 use crate::data::property::{DType, Property, PropertyStore};
 use crate::error::{Error, Result};
 use crate::neighbor::cell_list::CellList;
@@ -99,7 +98,8 @@ impl GrainBoundaries {
 pub struct SeamCensus {
     /// Per-atom flag, 1 for a boundary atom.
     pub flag: Vec<u8>,
-    /// Number of distinct grain ids seen, excluding `NO_GRAIN`.
+    /// One more than the largest grain id seen (excluding `NO_GRAIN`): the
+    /// number of grains when ids are dense, as segmentation writes them.
     pub n_grains: usize,
     /// Flagged atoms.
     pub n_boundary: usize,
@@ -210,7 +210,7 @@ impl Analysis for GrainBoundaries {
         // and nothing in the counts says so. The thickness is the widest gap between a
         // flagged atom and an unflagged one, which is exactly the number a user needs
         // to know that `w_db` was not binding.
-        let slab = slab_thickness(ctx.frame, &flag, w_db);
+        let slab = slab_thickness(cell, &flag, w_db)?;
 
         let census = SeamCensus {
             flag,
@@ -347,63 +347,30 @@ fn per_grain_i32(name: &str, rows: &[i32]) -> Property {
 /// This is the seam's thickness in the only sense that matters operationally: the
 /// shallowest exclusion that would produce the same flag set. Returns 0 for an all-
 /// flagged or all-unflagged frame, where no such distance exists.
-fn slab_thickness(frame: &Frame, flag: &[u8], w_db: f64) -> f64 {
+fn slab_thickness(cl: &CellList, flag: &[u8], w_db: f64) -> Result<f64> {
     let n = flag.len();
     if n == 0 || flag.iter().all(|&b| b == 1) || flag.iter().all(|&b| b == 0) {
-        return 0.0;
+        return Ok(0.0);
     }
-    let pos = &frame.particles.positions[..n];
-    let cell = &frame.cell;
     let mut worst = 0.0f64;
+    let mut scratch = Vec::new();
     for i in 0..n {
         if flag[i] == 0 {
             continue;
         }
-        // Nearest unflagged atom under the minimum-image convention. A cell list at
-        // `w_db` would be the fast route, but the answer is only ever reported to two
-        // decimals and this runs once per frame; a stride-jumping scan over a
-        // `w_db`-sized stencil is bounded by the same `O(N * neighbours)` either way.
-        if let Some(d) = nearest_unflagged(pos, cell, flag, i, w_db) {
-            worst = worst.max(d);
+        // Nearest unflagged atom within `w_db`, from the seam's own cell list
+        // (minimum image included): `O(N × neighbours)`.
+        cl.neighbors_of(i, w_db, &mut scratch)?;
+        let best = scratch
+            .iter()
+            .filter(|&&(j, _)| flag[j] == 0)
+            .map(|(_, d)| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt())
+            .fold(f64::INFINITY, f64::min);
+        if best.is_finite() {
+            worst = worst.max(best);
         }
     }
-    worst
-}
-
-/// Distance from atom `i` to the nearest atom with `flag == 0`, or `None` if there is
-/// none within `radius`.
-fn nearest_unflagged(
-    pos: &[[f64; 3]],
-    cell: &crate::cell::UnitCell,
-    flag: &[u8],
-    i: usize,
-    radius: f64,
-) -> Option<f64> {
-    let n = pos.len();
-    let mut best = f64::INFINITY;
-    for j in 0..n {
-        if flag[j] != 0 || j == i {
-            continue;
-        }
-        let dr = [
-            pos[j][0] - pos[i][0],
-            pos[j][1] - pos[i][1],
-            pos[j][2] - pos[i][2],
-        ];
-        // A non-periodic cell returns `dr` unchanged; a periodic one folds it to the
-        // closest image. Either way a displacement, so no origin correction is needed.
-        if let Ok(d) = cell.min_image(dr) {
-            let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            if r < best && r <= radius {
-                best = r;
-            }
-        }
-    }
-    if best.is_finite() {
-        Some(best)
-    } else {
-        None
-    }
+    Ok(worst)
 }
 
 #[cfg(test)]

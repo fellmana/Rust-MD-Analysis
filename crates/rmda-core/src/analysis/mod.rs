@@ -5,7 +5,8 @@
 //! results back into the frame's `PropertyStore` (per-atom) or a `Summary`
 //! (scalar/global quantities, e.g. RDF histograms).
 //!
-//! All analyses are deterministic (design §10.2) and run through `exec::Par`.
+//! All analyses are deterministic (design §10.2); the parallel ones run through
+//! `exec::Par` (grains and grain boundaries are serial).
 
 use crate::data::frame::Frame;
 use crate::error::Result;
@@ -118,11 +119,9 @@ pub trait Analysis {
     /// Cutoffs for a concrete frame, for analyses that size their own search
     /// from the geometry rather than from configuration alone.
     ///
-    /// The adaptive CNA radius is the motivating case: OVITO gates its 12/14
-    /// neighbour tests on *coordination*, not on a radius, so a fixed pipeline
-    /// radius silently under-coordinates atoms in a hot, expanded lattice. The
-    /// radius therefore has to scale with the number density, which is only
-    /// known once there is a frame. Defaults to [`Analysis::cutoffs`].
+    /// Cluster's `--knear` is the case that uses it: the k-th neighbour's
+    /// distance scales with the number density, which is only known once there
+    /// is a frame. Defaults to [`Analysis::cutoffs`].
     fn cutoffs_for(&self, frame: &crate::data::frame::Frame) -> Vec<f64> {
         let _ = frame;
         self.cutoffs()

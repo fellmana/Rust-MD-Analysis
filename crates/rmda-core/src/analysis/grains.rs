@@ -28,6 +28,7 @@
 //! Orientation is read from the shared [`PropertyStore`] as PTM's per-atom
 //! `StructureOrientation`; it is not recomputed here.
 
+use crate::analysis::orient::MeanAcc;
 use crate::analysis::ptm::quat::quat_rot;
 use crate::analysis::ptm::quat_tables::{CUBIC, HCP_CONVENTIONAL as HCP_GROUP, ICOSAHEDRAL};
 use crate::analysis::ptm::structure;
@@ -848,11 +849,6 @@ impl Analysis for Grains {
                 continue;
             }
             let cg = c as usize;
-            if let Some(q) = quats[i] {
-                for (acc, v) in quat_sum[cg].iter_mut().zip(q) {
-                    *acc += v;
-                }
-            }
             *type_counts[cg].entry(types[i]).or_insert(0) += 1;
         }
         // Majority vote, not the mean: a structure type is a label, and averaging
@@ -865,6 +861,39 @@ impl Analysis for Grains {
                 .max_by_key(|(&t, &c)| (c, std::cmp::Reverse(t)))
             {
                 mean_type[g] = t;
+            }
+        }
+        // The mean orientation, aligned under the grain's point group before
+        // summing: a plain sum of a grain straddling the fundamental zone's edge
+        // mixes symmetry-equivalent copies and points nowhere. Two passes, each
+        // aligning to the previous mean (the first to the grain's first atom).
+        const IDENTITY: [[f64; 4]; 1] = [[1.0, 0.0, 0.0, 0.0]];
+        let mut reference_q: Vec<Option<[f64; 4]>> = vec![None; n_grains];
+        for i in 0..n {
+            if let (c, Some(q)) = (core[i], quats[i]) {
+                if c != NO_GRAIN {
+                    reference_q[c as usize].get_or_insert(q);
+                }
+            }
+        }
+        for _ in 0..2 {
+            let mut acc: Vec<MeanAcc> = reference_q
+                .iter()
+                .map(|r| MeanAcc::new(r.unwrap_or(IDENTITY[0])))
+                .collect();
+            for i in 0..n {
+                if let (c, Some(q)) = (core[i], quats[i]) {
+                    if c != NO_GRAIN {
+                        let g = c as usize;
+                        acc[g].add(&q, 1.0, point_group(mean_type[g]).unwrap_or(&IDENTITY));
+                    }
+                }
+            }
+            for (g, a) in acc.iter().enumerate() {
+                if a.count > 0.0 {
+                    reference_q[g] = Some(a.mean());
+                    quat_sum[g] = a.mean();
+                }
             }
         }
         for g in 0..n_grains {
@@ -1886,6 +1915,31 @@ mod tests {
             let labels = store.get("Grain").unwrap().as_i32().unwrap().clone();
             assert_eq!(distinct(&labels), 1, "truncated stencil split: {labels:?}");
             assert_eq!(scalar(&sc.scalars, "grain_count"), 1.0);
+        }
+
+        /// A grain whose atoms carry symmetry-equivalent copies of one
+        /// orientation (10° and 100° about z, one cubic symmetry apart) has
+        /// that orientation as its mean. A plain sum would read 73° about z.
+        #[test]
+        fn the_grain_orientation_is_aligned_under_the_point_group() {
+            let (f, s) = chain(10, 3, about_z(10.0), about_z(100.0));
+            let mut store = s;
+            let nk = NeighborhoodContext { cell: None };
+            let ctx = AnalysisContext {
+                frame: &f,
+                nkeys: &nk,
+                par: &Par::new(1),
+            };
+            let mut sc = Summary::default();
+            Grains::new(4.0).run(&ctx, &mut store, &mut sc).unwrap();
+            assert_eq!(scalar(&sc.scalars, "grain_count"), 1.0);
+            let o = store.get("GrainOrientation").unwrap().as_f64().unwrap();
+            let mean = [o[0], o[1], o[2], o[3]];
+            let angle = disorientation(&mean, &about_z(10.0), &CUBIC);
+            assert!(
+                angle < 1e-6,
+                "mean is {angle}° from the grain's orientation"
+            );
         }
 
         #[test]

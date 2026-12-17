@@ -166,6 +166,12 @@ fn lattice_name(kind: i32) -> &'static str {
     }
 }
 
+/// One optional column's values, read once per file.
+enum Column {
+    Ints(Vec<i32>),
+    Floats { v: Vec<f64>, prec: usize },
+}
+
 /// Format a float for CSV, or `nan` when undefined.
 ///
 /// `nan` rather than an empty field: an empty cell reads as "not measured" and
@@ -173,12 +179,6 @@ fn lattice_name(kind: i32) -> &'static str {
 /// distinction that matters here -- a grain of non-crystalline atoms has an
 /// undefined orientation, and reporting `0` there would claim it is aligned
 /// with the reference.
-/// One optional column's values, read once per file.
-enum Column {
-    Ints(Vec<i32>),
-    Floats { v: Vec<f64>, prec: usize },
-}
-
 fn num(v: f64, prec: usize) -> String {
     if !v.is_finite() {
         return "nan".to_owned();
@@ -247,6 +247,40 @@ pub fn write_grain_table(
         }
     }
 
+    // Read each present optional column once, up front, so the row loop below is
+    // a format and not a lookup. A column of the wrong dtype is treated as
+    // absent rather than fatal, in the header and the rows alike.
+    let optional: Vec<Option<Column>> = OPTIONAL_COLUMNS
+        .iter()
+        .map(|(prop, _, kind)| match kind {
+            ColKind::I32 => store
+                .get(prop)
+                .and_then(|p| p.as_i32())
+                .map(|v| Column::Ints(v.clone())),
+            ColKind::F64(prec) => {
+                store
+                    .get(prop)
+                    .and_then(|p| p.as_f64())
+                    .map(|v| Column::Floats {
+                        v: v.clone(),
+                        prec: *prec,
+                    })
+            }
+        })
+        .collect();
+    for ((prop, _, _), col) in OPTIONAL_COLUMNS.iter().zip(&optional) {
+        let len = match col {
+            Some(Column::Ints(v)) => v.len(),
+            Some(Column::Floats { v, .. }) => v.len(),
+            None => continue,
+        };
+        if len != n {
+            return Err(Error::InvalidData(format!(
+                "grain table: `{prop}` has {len} row(s) but `GrainSize` has {n}"
+            )));
+        }
+    }
+
     let reference = summary
         .scalars
         .iter()
@@ -285,28 +319,6 @@ pub fn write_grain_table(
         let miso = miso_p
             .as_f64()
             .ok_or_else(|| missing("GrainMisorientation"))?;
-        // Read each present optional column once, up front, so the row loop below is
-        // a format and not a lookup. A column of the wrong dtype is treated as
-        // absent rather than fatal: the header would not be written for it either,
-        // so writing rows without it keeps the file consistent.
-        let optional: Vec<Option<Column>> = OPTIONAL_COLUMNS
-            .iter()
-            .map(|(prop, _, kind)| match kind {
-                ColKind::I32 => store
-                    .get(prop)
-                    .and_then(|p| p.as_i32())
-                    .map(|v| Column::Ints(v.clone())),
-                ColKind::F64(prec) => {
-                    store
-                        .get(prop)
-                        .and_then(|p| p.as_f64())
-                        .map(|v| Column::Floats {
-                            v: v.clone(),
-                            prec: *prec,
-                        })
-                }
-            })
-            .collect();
         for g in 0..n {
             body.push_str(&format!(
                 "{g},{},{},{},{},{},{},{},{},{},{},{}",
@@ -322,19 +334,18 @@ pub fn write_grain_table(
                 num(quat[4 * g + 3], prec),
                 num(miso[g], prec),
             ));
-            // Only the columns that are actually there, and only if they have a row
-            // for this grain: a short column would misalign every field after it.
+            // Only the columns that are there; each has a row per grain (checked).
             for col in &optional {
                 match col {
-                    Some(Column::Ints(v)) if g < v.len() => {
+                    Some(Column::Ints(v)) => {
                         body.push(',');
                         body.push_str(&v[g].to_string());
                     }
-                    Some(Column::Floats { v, prec }) if g < v.len() => {
+                    Some(Column::Floats { v, prec }) => {
                         body.push(',');
                         body.push_str(&num(v[g], *prec));
                     }
-                    _ => {}
+                    None => {}
                 }
             }
             body.push('\n');
@@ -376,8 +387,8 @@ pub fn write_grain_table(
     // is a property of the run rather than of the format.
     let mut header = COLUMNS.join(",");
     if n > 0 {
-        for (prop, col, _) in OPTIONAL_COLUMNS {
-            if store.get(prop).is_some() {
+        for ((_, col, _), present) in OPTIONAL_COLUMNS.iter().zip(&optional) {
+            if present.is_some() {
                 header.push(',');
                 header.push_str(col);
             }
@@ -738,16 +749,10 @@ mod tests {
         );
     }
 
-    /// The defect columns appear only when the census ran, and are appended after
-    /// the seam column.
-    ///
-    /// The unmeasured grain is the point of the test. Grain 1 is reported
-    /// unmeasured (`-1`, `nan`) because its reference could not seat it, and the
-    /// requirement is that this reads as *"we did not measure this"* rather than
-    /// as *"this grain has no defects"*. A `0` there would be a false clean bill,
-    /// and a blank cell would break the row alignment every later column depends on.
+    /// The optional seam column is written, in the header and in every row,
+    /// when the seam count is in the store; no defect column is ever written.
     #[test]
-    fn defect_columns_appear_only_when_the_census_ran() {
+    fn the_seam_column_is_appended_and_no_defect_column_is() {
         let (mut store, summary) = store_two_grains();
         let mut b = Property::new("GrainBoundaryCount", DType::I32, false, 1);
         b.push_value(&[3.0]);
