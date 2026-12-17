@@ -352,11 +352,12 @@ pub fn init_global_pool(n: usize) {
         .build_global();
 }
 
-/// Requested thread count (`num_threads()` when never configured).
+/// Requested thread count ([`default_threads`], the job's CPUs under SLURM,
+/// when never configured: the Python bindings before any `set_threads`).
 pub fn configured_threads() -> usize {
     let c = CONFIGURED.load(Ordering::SeqCst);
     if c == 0 {
-        num_threads()
+        default_threads()
     } else {
         c
     }

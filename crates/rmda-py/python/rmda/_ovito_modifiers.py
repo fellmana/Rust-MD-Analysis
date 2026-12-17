@@ -115,7 +115,8 @@ class DefectsModifier(_RmdaModifier):
     particle properties. ``output = "defects"`` replaces the particles by the
     defects themselves, as OVITO's Wigner-Seitz modifier does in its sites
     mode: vacancy sites and interstitial atoms, with ``Defect Type``
-    (Vacancy, Interstitial), ``Grain``, ``Defect Cluster`` and ``Boundary``. Either
+    (Vacancy, Interstitial), ``Grain``, ``Defect Cluster``, ``Boundary`` and
+    ``Atom Id`` (the interstitial atom's id, 0 on a vacancy site). Either
     way the tables ``rmda.defects.*`` and the ``defects_*`` attributes are
     written.
     """

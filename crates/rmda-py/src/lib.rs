@@ -351,8 +351,41 @@ fn collect_kwargs(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<HashMap<String
     Ok(m)
 }
 
+thread_local! {
+    /// The keyword arguments the analysis being built has read, so that a
+    /// keyword none of them reads is refused rather than ignored.
+    static KW_READ: std::cell::RefCell<std::collections::BTreeSet<String>> =
+        std::cell::RefCell::new(Default::default());
+}
+
+fn kw_get<'a>(kw: &'a HashMap<String, Kw>, key: &str) -> Option<&'a Kw> {
+    KW_READ.with(|r| r.borrow_mut().insert(key.to_owned()));
+    kw.get(key)
+}
+
+/// `v`, once every keyword in `kw` has been read: wraps the last argument of
+/// each `apply_step` call, which Rust evaluates after the others, so the
+/// check runs after all the reads and before the analysis.
+fn then_check<T>(name: &str, kw: &HashMap<String, Kw>, v: PyResult<T>) -> PyResult<T> {
+    let v = v?;
+    let mut unknown: Vec<&str> = KW_READ.with(|r| {
+        let r = r.borrow();
+        kw.keys()
+            .filter(|k| !r.contains(*k))
+            .map(String::as_str)
+            .collect()
+    });
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        return Err(PyValueError::new_err(format!(
+            "{name}: unknown keyword argument(s) {unknown:?}"
+        )));
+    }
+    Ok(v)
+}
+
 fn kw_f64(kw: &HashMap<String, Kw>, key: &str, def: f64) -> PyResult<f64> {
-    match kw.get(key) {
+    match kw_get(kw, key) {
         None => Ok(def),
         Some(Kw::F64(v)) => Ok(*v),
         Some(Kw::I64(v)) => Ok(*v as f64),
@@ -362,7 +395,7 @@ fn kw_f64(kw: &HashMap<String, Kw>, key: &str, def: f64) -> PyResult<f64> {
 }
 
 fn kw_opt_f64(kw: &HashMap<String, Kw>, key: &str) -> PyResult<Option<f64>> {
-    match kw.get(key) {
+    match kw_get(kw, key) {
         None | Some(Kw::None) => Ok(None),
         Some(Kw::F64(v)) => Ok(Some(*v)),
         Some(Kw::I64(v)) => Ok(Some(*v as f64)),
@@ -376,7 +409,7 @@ fn kw_required_f64(kw: &HashMap<String, Kw>, key: &str) -> PyResult<f64> {
 }
 
 fn kw_usize(kw: &HashMap<String, Kw>, key: &str, def: usize) -> PyResult<usize> {
-    let v = match kw.get(key) {
+    let v = match kw_get(kw, key) {
         None => return Ok(def),
         Some(Kw::I64(i)) => *i,
         Some(Kw::F64(f)) if *f >= 0.0 => *f as i64,
@@ -395,7 +428,7 @@ fn kw_usize(kw: &HashMap<String, Kw>, key: &str, def: usize) -> PyResult<usize> 
 }
 
 fn kw_opt_usize(kw: &HashMap<String, Kw>, key: &str) -> PyResult<Option<usize>> {
-    match kw.get(key) {
+    match kw_get(kw, key) {
         None | Some(Kw::None) => Ok(None),
         Some(Kw::I64(i)) if *i >= 0 => Ok(Some(*i as usize)),
         Some(_) => Err(PyValueError::new_err(format!(
@@ -405,7 +438,7 @@ fn kw_opt_usize(kw: &HashMap<String, Kw>, key: &str) -> PyResult<Option<usize>> 
 }
 
 fn kw_bool(kw: &HashMap<String, Kw>, key: &str, def: bool) -> PyResult<bool> {
-    match kw.get(key) {
+    match kw_get(kw, key) {
         None => Ok(def),
         Some(Kw::Bool(b)) => Ok(*b),
         Some(Kw::I64(v)) => Ok(*v != 0),
@@ -414,7 +447,7 @@ fn kw_bool(kw: &HashMap<String, Kw>, key: &str, def: bool) -> PyResult<bool> {
 }
 
 fn kw_str(kw: &HashMap<String, Kw>, key: &str, def: &str) -> PyResult<String> {
-    match kw.get(key) {
+    match kw_get(kw, key) {
         None => Ok(def.to_string()),
         Some(Kw::Str(s)) => Ok(s.clone()),
         Some(_) => Err(PyValueError::new_err(format!("`{key}` must be a string"))),
@@ -422,7 +455,7 @@ fn kw_str(kw: &HashMap<String, Kw>, key: &str, def: &str) -> PyResult<String> {
 }
 
 fn kw_str_list(kw: &HashMap<String, Kw>, key: &str) -> PyResult<Vec<String>> {
-    match kw.get(key) {
+    match kw_get(kw, key) {
         None => Ok(Vec::new()),
         Some(Kw::StrList(v)) => Ok(v.clone()),
         Some(Kw::Str(s)) => Ok(vec![s.clone()]),
@@ -433,7 +466,7 @@ fn kw_str_list(kw: &HashMap<String, Kw>, key: &str) -> PyResult<Vec<String>> {
 }
 
 fn kw_opt_str(kw: &HashMap<String, Kw>, key: &str) -> PyResult<Option<String>> {
-    match kw.get(key) {
+    match kw_get(kw, key) {
         None | Some(Kw::None) => Ok(None),
         Some(Kw::Str(s)) => Ok(Some(s.clone())),
         Some(_) => Err(PyValueError::new_err(format!("`{key}` must be a string"))),
@@ -441,7 +474,7 @@ fn kw_opt_str(kw: &HashMap<String, Kw>, key: &str) -> PyResult<Option<String>> {
 }
 
 fn kw_f64_list(kw: &HashMap<String, Kw>, key: &str) -> PyResult<Option<Vec<f64>>> {
-    match kw.get(key) {
+    match kw_get(kw, key) {
         None | Some(Kw::None) => Ok(None),
         Some(Kw::F64List(v)) => Ok(Some(v.clone())),
         Some(Kw::I64List(v)) => Ok(Some(v.iter().map(|&x| x as f64).collect())),
@@ -453,7 +486,7 @@ fn kw_f64_list(kw: &HashMap<String, Kw>, key: &str) -> PyResult<Option<Vec<f64>>
 
 /// A list of numbers or a comma string (`region`, `epsilons` of `void`).
 fn kw_floats(kw: &HashMap<String, Kw>, key: &str) -> PyResult<Option<Floats>> {
-    match kw.get(key) {
+    match kw_get(kw, key) {
         None | Some(Kw::None) => Ok(None),
         Some(Kw::Str(s)) => Ok(Some(Floats::Text(s.clone()))),
         Some(Kw::F64List(v)) => Ok(Some(Floats::List(v.clone()))),
@@ -467,17 +500,20 @@ fn kw_floats(kw: &HashMap<String, Kw>, key: &str) -> PyResult<Option<Floats>> {
 /// `f.run("warren_cowley", shells=[0,12])` / `shells=12` / the CLI's
 /// comma string. Rendered to the comma-separated text `parse_shells` expects.
 fn kw_shells_text(kw: &HashMap<String, Kw>) -> PyResult<String> {
-    match kw.get("shells") {
+    match kw_get(kw, "shells") {
         None => Ok("0,12".to_string()),
         Some(Kw::Str(s)) => Ok(s.clone()),
         Some(Kw::I64(i)) if *i > 0 => Ok(format!("0,{i}")),
-        Some(Kw::I64List(v)) if !v.is_empty() && v.iter().all(|&x| x > 0) => Ok(v
+        // A leading 0 is the optional zero `rmda wc --wc-shells 0,12` takes;
+        // `parse_shells` checks the rest (increasing, positive after it).
+        Some(Kw::I64List(v)) if !v.is_empty() && v.iter().all(|&x| x >= 0) => Ok(v
             .iter()
             .map(|x| x.to_string())
             .collect::<Vec<_>>()
             .join(",")),
         Some(_) => Err(PyValueError::new_err(
-            "`shells` must be a comma string, a positive int, or a list of positive ints",
+            "`shells` must be a comma string, a positive int, or a list of cumulative \
+             neighbour counts ([12, 18] or [0, 12, 18])",
         )),
     }
 }
@@ -502,6 +538,7 @@ const STEPS: &[&str] = &[
 /// module-level function of the same name. Shared by `Frame::run` and
 /// `Pipeline`.
 fn apply_step(py: Python, f: &Frame, name: &str, kw: &HashMap<String, Kw>) -> PyResult<PyObject> {
+    KW_READ.with(|r| r.borrow_mut().clear());
     match name {
         "ptm" => ptm(
             py,
@@ -509,7 +546,7 @@ fn apply_step(py: Python, f: &Frame, name: &str, kw: &HashMap<String, Kw>) -> Py
             kw_f64(kw, "rmsd_cutoff", 0.1)?,
             kw_str_list(kw, "types")?,
             &kw_str(kw, "order", "distance")?,
-            kw_str_list(kw, "outputs")?,
+            then_check(name, kw, kw_str_list(kw, "outputs"))?,
         ),
         "cna" => cna(
             py,
@@ -517,7 +554,7 @@ fn apply_step(py: Python, f: &Frame, name: &str, kw: &HashMap<String, Kw>) -> Py
             &kw_str(kw, "mode", "adaptive")?,
             kw_f64(kw, "cutoff", 3.5)?,
             kw_f64(kw, "low", 0.0)?,
-            kw_bool(kw, "full", false)?,
+            then_check(name, kw, kw_bool(kw, "full", false))?,
         ),
         "rdf" => rdf(
             py,
@@ -528,7 +565,7 @@ fn apply_step(py: Python, f: &Frame, name: &str, kw: &HashMap<String, Kw>) -> Py
             kw_bool(kw, "partials", true)?,
             kw_bool(kw, "coordination", true)?,
             &kw_str(kw, "volume", "auto")?,
-            kw_bool(kw, "edge_correct", false)?,
+            then_check(name, kw, kw_bool(kw, "edge_correct", false))?,
         ),
         "cluster" | "clusters" => cluster(
             py,
@@ -542,13 +579,13 @@ fn apply_step(py: Python, f: &Frame, name: &str, kw: &HashMap<String, Kw>) -> Py
             kw_bool(kw, "unwrap", false)?,
             kw_bool(kw, "properties", false)?,
             // A dict kwarg does not fit the `Kw` scalars: `rmda.cluster` only.
-            None,
+            then_check(name, kw, Ok(None))?,
         ),
         "warren_cowley" | "wc" => warren_cowley_text(
             py,
             f,
             &kw_shells_text(kw)?,
-            kw_bool(kw, "edge_correct", false)?,
+            then_check(name, kw, kw_bool(kw, "edge_correct", false))?,
         ),
         "ws" => ws(
             py,
@@ -562,7 +599,7 @@ fn apply_step(py: Python, f: &Frame, name: &str, kw: &HashMap<String, Kw>) -> Py
             kw_opt_f64(kw, "cutoff")?,
             kw_f64_list(kw, "orientation")?,
             kw_usize(kw, "search_sample", 100_000)?,
-            kw_usize(kw, "void_min_sites", 1)?,
+            then_check(name, kw, kw_usize(kw, "void_min_sites", 1))?,
         ),
         "segment" => segment(
             py,
@@ -578,7 +615,7 @@ fn apply_step(py: Python, f: &Frame, name: &str, kw: &HashMap<String, Kw>) -> Py
             kw_bool(kw, "dhcp_merge_faults", false)?,
             &kw_str(kw, "regrow", "flood")?,
             kw_usize(kw, "min_bonds", 4)? as u32,
-            &kw_str(kw, "stacking_faults", "merge")?,
+            &then_check(name, kw, kw_str(kw, "stacking_faults", "merge"))?,
         ),
         "defects" => defects_py(
             py,
@@ -604,7 +641,7 @@ fn apply_step(py: Python, f: &Frame, name: &str, kw: &HashMap<String, Kw>) -> Py
             None,
             kw_bool(kw, "resolve_ambiguous", false)?,
             &kw_str(kw, "seg_regrow", "orientation")?,
-            &kw_str(kw, "seg_stacking_faults", "merge")?,
+            &then_check(name, kw, kw_str(kw, "seg_stacking_faults", "merge"))?,
         ),
         "grain_boundaries" => grain_boundaries(
             py,
@@ -612,7 +649,7 @@ fn apply_step(py: Python, f: &Frame, name: &str, kw: &HashMap<String, Kw>) -> Py
             kw_opt_f64(kw, "w_db")?,
             kw_bool(kw, "unassigned_is_boundary", false)?,
             kw_usize(kw, "min_grain_size", 100)?,
-            kw_bool(kw, "no_adopt_orphans", false)?,
+            then_check(name, kw, kw_bool(kw, "no_adopt_orphans", false))?,
         ),
         "void" => void(
             py,
@@ -638,7 +675,7 @@ fn apply_step(py: Python, f: &Frame, name: &str, kw: &HashMap<String, Kw>) -> Py
             kw_str_list(kw, "regions")?,
             kw_opt_str(kw, "grain_column")?,
             kw_bool(kw, "segment", false)?,
-            None,
+            then_check(name, kw, Ok(None))?,
         ),
         other => Err(PyValueError::new_err(format!(
             "unknown analysis '{other}' (expected one of {STEPS:?})"
@@ -1820,7 +1857,8 @@ fn ptm(
                 .map(|b| acc | b)
                 .ok_or_else(|| {
                     PyValueError::new_err(format!(
-                        "unknown ptm output '{o}' (expected ordering|F|template|all)"
+                        "unknown ptm output '{o}' (expected {})",
+                        rmda_core::analysis::ptm::output::NAMES
                     ))
                 })
         })?,
@@ -2153,10 +2191,11 @@ fn ws(
     }
     let map = match affine_map {
         "none" => AffineMapping::None,
-        "reference" => AffineMapping::ToReferenceCell,
+        // `to-reference` as the CLI's `--map` and `void(map=)` spell it.
+        "reference" | "to-reference" | "to_reference" => AffineMapping::ToReferenceCell,
         other => {
             return Err(PyValueError::new_err(format!(
-                "unknown affine_map '{other}' (expected none|reference)"
+                "unknown affine_map '{other}' (expected none|reference|to-reference)"
             )))
         }
     };
@@ -2183,11 +2222,11 @@ fn ws(
         let rf: &rmda_core::data::Frame = match &reference {
             WsRefArg::Path(refpath) => {
                 let path = input_path(refpath)?;
+                // The first frame only, not the whole trajectory.
                 read = py
-                    .allow_threads(|| rmda_core::io::read_frames(path))
+                    .allow_threads(|| rmda_core::io::read_frame(path))
                     .map_err(to_py)?;
-                read.first()
-                    .ok_or_else(|| PyValueError::new_err(format!("{refpath} contains no frames")))?
+                &read
             }
             WsRefArg::Frame(fr) => &fr.inner,
         };
@@ -2239,8 +2278,8 @@ fn ws(
     summary_dict(py, &sum)?.into_py_any(py)
 }
 
-/// The six scalars `rmda segment` prints, which `rmda defects --segment`
-/// prints too.
+/// The scalars `rmda segment` prints (six, and the merge threshold under
+/// `mode="auto"`), which `rmda defects --segment` prints too.
 fn segment_scalars(d: &Bound<'_, PyDict>, s: &Segmentation) -> PyResult<()> {
     let assigned = s.grain.iter().filter(|&&g| g >= 0).count();
     d.set_item("segment_grains", s.grains.len())?;
@@ -2255,8 +2294,6 @@ fn segment_scalars(d: &Bound<'_, PyDict>, s: &Segmentation) -> PyResult<()> {
     Ok(())
 }
 
-/// `mode` ("crystallite" | "auto") and `ptm_order` ("distance" | "voronoi",
-/// default voronoi for auto), as `--mode` / `--ptm-order` of the CLI.
 /// `regrow` (`--regrow`) and `stacking_faults` (`--stacking-faults`) of a
 /// segmentation, as the CLI spells them: (regrow, merge faults).
 fn seg_regrow_and_faults(regrow: &str, stacking_faults: &str) -> PyResult<(Regrow, bool)> {
@@ -2281,6 +2318,8 @@ fn seg_regrow_and_faults(regrow: &str, stacking_faults: &str) -> PyResult<(Regro
     Ok((regrow, merge))
 }
 
+/// `mode` ("crystallite" | "auto") and `ptm_order` ("distance" | "voronoi",
+/// default voronoi for auto), as `--mode` / `--ptm-order` of the CLI.
 fn seg_mode_and_order(mode: &str, ptm_order: Option<&str>) -> PyResult<(SegMode, NeighbourOrder)> {
     let mode = match mode {
         "crystallite" => SegMode::Crystallite,
@@ -3124,10 +3163,13 @@ fn defects_py(
         }
     };
     let ws_frame: Option<Frame> = match &ws_reference {
-        Some(WsRefArg::Path(p)) => Some(Frame::from_core(
-            py.allow_threads(|| rmda_core::io::read_frame(std::path::Path::new(p)))
-                .map_err(to_py)?,
-        )),
+        Some(WsRefArg::Path(p)) => {
+            let path = input_path(p)?;
+            Some(Frame::from_core(
+                py.allow_threads(|| rmda_core::io::read_frame(path))
+                    .map_err(to_py)?,
+            ))
+        }
         _ => None,
     };
     let ws_ref: Option<&Frame> = match &ws_reference {
@@ -3559,7 +3601,8 @@ fn void_a(
 /// `segment` for grains, `min_sites` (default 2) and `cutoff` (Å, default each
 /// grain's shell cutoff). It returns the CLI's `void_*`/`voids*` scalars and a
 /// `voids_table` dict of numpy columns (`void`, `sites`, `volume`, `radius`, `x`,
-/// `y`, `z`, `grain`, `multi_grain`, `class`), as `rmda void --table` writes.
+/// `y`, `z`, `grain`, `stable_grain`, `multi_grain`, `class`), as `rmda void
+/// --table` writes.
 ///
 /// With `experimental=True` it is method B, the phi-field volume -- still
 /// unvalidated: on a thermal crystal it measures a shell around every
@@ -3756,10 +3799,13 @@ fn void(
         ))
     })?;
     let ref_frame = match &reference {
-        Some(p) => Some(
-            py.allow_threads(|| rmda_core::io::read_frame(std::path::Path::new(p)))
-                .map_err(to_py)?,
-        ),
+        Some(p) => {
+            let path = input_path(p)?;
+            Some(
+                py.allow_threads(|| rmda_core::io::read_frame(path))
+                    .map_err(to_py)?,
+            )
+        }
         None => None,
     };
 
@@ -4009,9 +4055,11 @@ fn void(
 /// Type ids become atomic numbers through `type_labels` and
 /// `ase.data.atomic_numbers`; an id with no label, or a label that is not an
 /// element, falls back to the raw type id (what OVITO does for non-symbol
-/// type names). Nothing is lost by that: when it happens, the type ids go to
-/// `arrays["type"]` and the names to `info["type_names"]`, which `from_ase`
-/// reads back. Ids other than 1..N go to `arrays["id"]`. The cell, its pbc
+/// type names). Nothing is lost by that: when it happens, or when the atomic
+/// numbers alone would not give the same type ids back (two types of one
+/// element, or types not in the alphabetical order of their symbols, which
+/// `from_ase` numbers by), the type ids go to `arrays["type"]` and the names
+/// to `info["type_names"]`, which `from_ase` reads back. Ids other than 1..N go to `arrays["id"]`. The cell, its pbc
 /// flags and a non-zero origin go through as they are; every input column
 /// and attached per-atom property (an attached one wins on a shared name)
 /// becomes an `atoms.arrays` entry. Arrays go across as numpy arrays.
@@ -4039,11 +4087,22 @@ fn to_ase(py: Python, f: &Frame) -> PyResult<PyObject> {
     let types = &inner.particles.types[..inner.natoms()];
     let mut used = vec![false; z_lookup.len()];
     types.iter().for_each(|&t| used[t as usize] = true);
-    let lossy = used
+    // `from_ase` numbers types 1..m by the sorted symbols present, so the
+    // type ids survive the atomic numbers alone only when the used types
+    // are 1..m with distinct symbols in that order (and every one an
+    // element). Otherwise they go across in `arrays["type"]`.
+    let used_types: Vec<usize> = (1..used.len()).filter(|&t| used[t]).collect();
+    let symbols: Option<Vec<&str>> = used_types
         .iter()
-        .zip(&z_lookup)
-        .skip(1)
-        .any(|(&u, z)| u && z.is_none());
+        .map(|&t| z_lookup[t].map(|_| inner.type_labels[t - 1].as_str()))
+        .collect();
+    let lossy = match symbols {
+        None => true,
+        Some(sy) => {
+            !used_types.iter().enumerate().all(|(r, &t)| t == r + 1)
+                || !sy.windows(2).all(|w| w[0] < w[1])
+        }
+    };
     let z_of_type: Vec<i64> = z_lookup
         .iter()
         .enumerate()
