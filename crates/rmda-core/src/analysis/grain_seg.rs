@@ -697,6 +697,42 @@ pub fn segment(
                 }
             }
         }
+        // A crystallite joins two atoms over a bond in either one's nearest
+        // neighbours, but the regrowth above follows only the owned atom's,
+        // so an atom bonded only through its own list is never reached.
+        // Each sweep, in atom order, gives every bond with one owned end the
+        // other end too, until nothing changes (a sweep only when some atom
+        // was left out).
+        let left_out = |owner: &[u32]| {
+            (0..n).any(|i| crystalline(i) && accepted[cid[i] as usize] && owner[i] == u32::MAX)
+        };
+        if left_out(&owner) {
+            loop {
+                let mut changed = false;
+                for i in 0..n {
+                    if !crystalline(i) || !accepted[cid[i] as usize] {
+                        continue;
+                    }
+                    let qi = q(i);
+                    index.knn(i, positions[i], shell(structure_of(i)), &mut ks, &mut nb);
+                    for &(j, _, _) in nb.iter() {
+                        let j = j as usize;
+                        if (owner[i] == u32::MAX) == (owner[j] == u32::MAX) || !crosses(i, j, &qi) {
+                            continue;
+                        }
+                        if owner[i] == u32::MAX {
+                            owner[i] = owner[j];
+                        } else {
+                            owner[j] = owner[i];
+                        }
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+        }
         for i in 0..n {
             if crystalline(i) && accepted[cid[i] as usize] && owner[i] != u32::MAX {
                 root[i] = owner[i];

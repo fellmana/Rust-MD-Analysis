@@ -705,6 +705,7 @@ fn few_grains_case(seed: u64) {
         table.to_str().unwrap(),
         "--defects",
         ddir.to_str().unwrap(),
+        "--gb-atoms",
     ]);
     writeln!(report, "own-image gaps {:?}\n{o}\n{e}", fr.own_gap).unwrap();
     assert!(e.contains("meets its own periodic image"), "{report}");
@@ -722,6 +723,21 @@ fn few_grains_case(seed: u64) {
     for r in &t.rows {
         assert_eq!(&r[t.col("status")], "measured", "{report}");
     }
+    // gb_atoms.xyz is the zone the gb counts are taken over, the seams of
+    // grains with their own images included: its rows in a grain are the
+    // table's gb_atoms summed over the grains.
+    let gb = std::fs::read_to_string(ddir.join("gb_atoms.xyz")).unwrap();
+    let in_grain = gb
+        .lines()
+        .skip(2)
+        .filter(|l| l.split_whitespace().nth(7).is_some_and(|g| g != "-1"))
+        .count();
+    let counted: usize = t
+        .rows
+        .iter()
+        .map(|r| r[t.col("gb_atoms")].parse::<usize>().unwrap())
+        .sum();
+    assert_eq!(in_grain, counted, "{report}");
     // Interior defects by position: each one reported is a planted one, and
     // every deep planted one is reported. (A planted defect 0.5–2.5 Å from a
     // facet may fall either side of the boundary width.)

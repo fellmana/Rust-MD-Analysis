@@ -406,6 +406,10 @@ pub struct Census {
     /// majority share of a basis site; antisites are `None` when neither
     /// defines them ([`antisites_defined`](super::antisite::antisites_defined)).
     pub antisite_order: Option<(f64, f64)>,
+    /// Grain atoms in the boundary zone only because the grain was cut open
+    /// at a self-seam (a seam of the grain with itself, which the frame-wide
+    /// boundary flags do not see), so the frame's flags can take them.
+    pub seam: Vec<u32>,
 }
 
 /// An antisite of a census: (grain atom, site type, site position, boundary).

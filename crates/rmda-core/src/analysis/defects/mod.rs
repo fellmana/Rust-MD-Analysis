@@ -123,8 +123,9 @@ pub struct DefectsConfig {
     /// The grain-wide fit samples at most this many crystalline atoms' first
     /// shells (patches sample their own).
     pub max_fit_atoms: usize,
-    /// Auto: the largest lattice drift ([`patch::lattice_drift`], in
-    /// first-neighbour distances) at which one lattice counts a grain.
+    /// Auto: the largest lattice drift ([`patch::deformation_from`]'s
+    /// `drift`, in first-neighbour distances) at which one lattice counts a
+    /// grain.
     /// Beyond it the grain bends or is strained unevenly, and auto tries
     /// patches, then the local census.
     pub max_lattice_drift: f64,
@@ -277,8 +278,9 @@ pub struct GrainReport {
     /// (1 otherwise).
     pub face_agreement: f64,
     /// How far one lattice is from describing the grain, in first-neighbour
-    /// distances ([`patch::lattice_drift`]); NaN when not measured (only
-    /// `auto` measures it, on grains at least four patches large).
+    /// distances ([`patch::deformation_from`]'s `drift`); NaN when not
+    /// measured (only `auto` measures it, on grains at least four patches
+    /// large).
     pub lattice_drift: f64,
     /// Under `auto`, for a grain past the drift limit: the fraction of its
     /// lattice atoms in `--patch-size` voxels a bent lattice fitted to it
@@ -359,9 +361,10 @@ pub struct DefectsResult {
     /// Per atom: distance to its site, `NaN` where its grain was not measured.
     pub displacement: Vec<f32>,
     /// Per atom: in the grain-boundary zone, the class the `boundary` counts
-    /// are taken over: within the boundary width of an atom of another grain,
-    /// or in no grain. Empty under an explicit reference, whose zone is the
-    /// reference's sites, not the current atoms.
+    /// are taken over: within the boundary width of an atom of another grain
+    /// or of a grain's seam with itself, or in no grain. Empty under an
+    /// explicit reference, whose zone is the reference's sites, not the
+    /// current atoms.
     pub boundary: Vec<bool>,
 }
 
@@ -571,7 +574,7 @@ pub fn run_typed(
             4.0
         }
     });
-    let boundary = {
+    let mut boundary = {
         let _t = crate::prof::StageTimer::start("defects.boundary");
         boundary_flags(&index, positions, grain_of, width, par)
     };
@@ -805,6 +808,9 @@ pub fn run_typed(
                 rep = r;
                 rep.fallback = fallback;
                 if let Some(c) = census {
+                    for &k in &c.seam {
+                        boundary[atoms[k as usize] as usize] = true;
+                    }
                     for (local, &atom) in atoms.iter().enumerate() {
                         result.displacement[atom as usize] = c.displacement[local];
                     }
@@ -1372,6 +1378,9 @@ fn one_grain(
             }
         });
     }
+    let seam: Vec<u32> = (0..atoms.len() as u32)
+        .filter(|&k| local_boundary[k as usize] && !boundary[atoms[k as usize] as usize])
+        .collect();
     // With `resolve_ambiguous`: a grain atom's same-grain neighbours within
     // 1.25 bonds, for its site's vote.
     let reach2 = (1.25 * rep.bond).powi(2);
@@ -1580,10 +1589,11 @@ fn one_grain(
         );
     }
     if let Some(b) = &bent {
-        let b_c = {
+        let mut b_c = {
             let _t = crate::prof::StageTimer::start("defects.grain.census");
             run_census(b.as_ref())?
         };
+        b_c.seam = seam;
         rep.reference = "bent";
         record(&mut rep, &b_c);
         rep.status = gate(&rep);
@@ -1640,6 +1650,9 @@ fn one_grain(
         record(&mut rep, &p_c);
         rep.status = gate(&rep);
         c = Some(p_c);
+    }
+    if let Some(c) = &mut c {
+        c.seam = seam;
     }
     Ok((rep, c))
 }

@@ -1536,7 +1536,8 @@ how many non-lattice atoms lie within the grain's first shell of the vacancy (BC
 **The grain-boundary atoms** (`--gb-atoms`): also writes `gb_atoms.xyz`, every atom
 in the boundary zone that the `gb_*` counts are taken over: within
 `--boundary-width` (default 1.5 first-neighbour distances) of an atom of another
-grain, and every atom in no grain. It has the same columns as `non_lattice.xyz`
+grain or of a seam where a grain meets its own periodic image, and every atom in no
+grain. It has the same columns as `non_lattice.xyz`
 (`id`, `type`, `StructureType`, `grain`); `grain` is the stable id in a tracked
 series and −1 for an atom in no grain. Summed over grains, the table's `gb_atoms`
 counts the rows whose grain was measured. Use it for the boundary network itself

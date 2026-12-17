@@ -261,13 +261,10 @@ const WALK_BOND: f64 = 0.35;
 const WALK_CONFLICT: f64 = 0.01;
 const WALK_COVER: f64 = 0.95;
 /// Defect atoms closer than this, in bonds, are one feature for
-/// [`WHOLE_FIRST`]: every defect atom, whatever its coordination, so the
+/// [`whole_features`]: every defect atom, whatever its coordination, so the
 /// rim of a large loop, which falls apart into arcs at [`COORD_MIN`], is one
 /// feature again.
 const FEATURE_LINK: f64 = 2.0;
-/// Whether a feature of several clusters is tried as one region before its
-/// clusters are (see the regions).
-const WHOLE_FIRST: bool = true;
 /// A feature's sphere grows up to this many bonds (and half its radius) to
 /// find a coherent shell.
 const FEATURE_GROW: usize = 6;
@@ -1363,7 +1360,9 @@ pub(super) fn census(inp: &LocalInput, par: &Par) -> Result<(Census, LocalStats)
             (spheres[k].clone(), r.ok(), groups[k].clone())
         })
         .collect();
-    if WHOLE_FIRST {
+    // Features of several clusters are tried as one region before their
+    // clusters are (see the regions).
+    {
         let _st = crate::prof::StageTimer::start("defects.grain.local.features");
         cands = whole_features(
             cands,
@@ -1535,13 +1534,7 @@ pub(super) fn census(inp: &LocalInput, par: &Par) -> Result<(Census, LocalStats)
         v
     });
     let mut uf: Vec<u32> = (0..defect.len() as u32).collect();
-    fn find(uf: &mut [u32], mut a: u32) -> u32 {
-        while uf[a as usize] != a {
-            uf[a as usize] = uf[uf[a as usize] as usize];
-            a = uf[a as usize];
-        }
-        a
-    }
+    use super::clusters::find;
     let mut lattice_link: Vec<(u32, u32)> = Vec::new();
     for (q, j) in edges.into_iter().flatten() {
         match dslot.get(&j) {

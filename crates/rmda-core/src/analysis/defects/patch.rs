@@ -519,60 +519,10 @@ impl Deformation {
     }
 }
 
-/// How far one lattice is from describing a grain (design §16.3e), in
-/// first-neighbour distances: the largest displacement, over the grain, of
-/// the smooth deformation its local lattices imply against `global`
-/// ([`deformation`]'s `drift`).
-pub fn lattice_drift(
-    global: &AffineLattice,
-    cell: &UnitCell,
-    positions: &[Coord3],
-    fit_atoms: &[u32],
-    source: &dyn NeighbourSource,
-    size: f64,
-    par: &Par,
-) -> Option<f64> {
-    deformation(global, cell, positions, fit_atoms, source, size, par).map(|d| d.drift)
-}
-
 /// A voxel's fit: centroid, local deformation `F_v`, fit atoms.
 pub type VoxelFit = (Coord3, [[f64; 3]; 3], f64);
 
-/// The grain's smooth deformation against `global`.
-///
-/// The grain is cut into voxels of `size`; each with at least
-/// [`MIN_PATCH_ATOMS`] fit atoms fits its own `T_v` on its first-shell
-/// vectors (unsnapped), so `F_v = T_v T⁻¹` is the local deformation against
-/// the grain's lattice. A linear field `F(r) = F₀ + G r` is fitted over the
-/// voxels (weighted by their fit atoms, `r` from the grain's centroid); it
-/// implies the displacement `u(r) = (F₀ − I) r + ½ G r r` (a uniform strain
-/// or rotation against the snapped lattice, and a bend). The drift is the
-/// largest `|u|` over the voxels.
-///
-/// Bond vectors do not see translations, so damage (point defects, loops,
-/// dislocations, a strip of extra plane) moves `F_v` only locally and at
-/// random, and the fit averages it out: the 75 massively overlapping
-/// cascade frames read 0.02-0.22. A bend or a lattice snapped to the wrong
-/// box translation drifts coherently: a 250 Å block bent 1° reads 0.47, 2°
-/// 0.92. `None` when fewer than 4 voxels fit (a small grain, where one
-/// lattice cannot drift far); `residual` is infinite under 11 (no quadratic
-/// fit, so no bent lattice).
-pub fn deformation(
-    global: &AffineLattice,
-    cell: &UnitCell,
-    positions: &[Coord3],
-    fit_atoms: &[u32],
-    source: &dyn NeighbourSource,
-    size: f64,
-    par: &Par,
-) -> Option<Deformation> {
-    deformation_from(
-        global,
-        &voxel_fits(global, cell, positions, fit_atoms, source, size, par),
-    )
-}
-
-/// The voxels' local deformations [`deformation`] fits its field to: the
+/// The voxels' local deformations [`deformation_from`] fits its field to: the
 /// grain cut into voxels of `size`, each with at least [`MIN_PATCH_ATOMS`]
 /// fit atoms fitting its own `T_v`, `F_v = T_v T⁻¹`.
 pub fn voxel_fits(
@@ -649,7 +599,26 @@ pub fn voxel_fits(
     fits.into_iter().flatten().collect()
 }
 
-/// [`deformation`]'s field, fitted to voxel fits.
+/// The grain's smooth deformation against `global`, from its
+/// [`voxel_fits`].
+///
+/// The grain is cut into voxels of `size`; each with at least
+/// [`MIN_PATCH_ATOMS`] fit atoms fits its own `T_v` on its first-shell
+/// vectors (unsnapped), so `F_v = T_v T⁻¹` is the local deformation against
+/// the grain's lattice. A linear field `F(r) = F₀ + G r` is fitted over the
+/// voxels (weighted by their fit atoms, `r` from the grain's centroid); it
+/// implies the displacement `u(r) = (F₀ − I) r + ½ G r r` (a uniform strain
+/// or rotation against the snapped lattice, and a bend). The drift is the
+/// largest `|u|` over the voxels.
+///
+/// Bond vectors do not see translations, so damage (point defects, loops,
+/// dislocations, a strip of extra plane) moves `F_v` only locally and at
+/// random, and the fit averages it out: the 75 massively overlapping
+/// cascade frames read 0.02-0.22. A bend or a lattice snapped to the wrong
+/// box translation drifts coherently: a 250 Å block bent 1° reads 0.47, 2°
+/// 0.92. `None` when fewer than 4 voxels fit (a small grain, where one
+/// lattice cannot drift far); `residual` is infinite under 11 (no quadratic
+/// fit, so no bent lattice).
 #[allow(clippy::needless_range_loop)]
 pub fn deformation_from(global: &AffineLattice, w: &[VoxelFit]) -> Option<Deformation> {
     if w.len() < 4 {

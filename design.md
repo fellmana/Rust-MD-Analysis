@@ -1754,7 +1754,7 @@ counted locally, which cannot see planes stored across a periodic box. `auto` no
    piece's lattice (its mean offset removed) is on another lattice: a planar fault cuts the grain
    (`gate_phase_split`), and it is counted locally. An asymmetric intrinsic fault slab: global
    132 V / 130 I spurious, local 2 V / 0 I (true).
-3. **Lattice drift** (`patch::deformation`). Voxels of `--patch-size` with at least 60 fit atoms
+3. **Lattice drift** (`patch::deformation_from`). Voxels of `--patch-size` with at least 60 fit atoms
    each fit their own `T_v` (unsnapped); `F_v = T_v T⁻¹` is the local deformation against the
    grain's lattice. A linear field `F(r) = F₀ + G r` is fitted over the voxels (weighted by atoms,
    small ridge on `G`), implying `u(r) = (F₀ − I) r + ½ G r r`; the drift is max |u| over the voxels,
