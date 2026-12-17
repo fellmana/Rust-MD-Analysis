@@ -458,8 +458,9 @@ pub struct Neighbour {
 
 /// Order `points` by decreasing face solid angle, then increasing distance.
 ///
-/// This is upstream's `sorthelper_compare` under a stable sort, as current
-/// upstream (`std::stable_sort`): exact ties keep the input (distance) order.
+/// This is upstream's `sorthelper_compare`, under a stable sort here: exact ties
+/// keep the input (distance) order. Upstream's `std::sort` leaves exact ties
+/// unspecified, which only matters for points with identical face and distance.
 pub fn order_neighbours(points: &[[f64; 3]]) -> Vec<Neighbour> {
     let areas = voronoi_face_areas(points);
     let mut out: Vec<Neighbour> = points
@@ -491,10 +492,10 @@ pub fn order_neighbours(points: &[[f64; 3]]) -> Vec<Neighbour> {
 /// Order `points` the way upstream's `preorder_neighbours` does, and return the
 /// permutation together with its rank.
 ///
-/// Upstream sorts the first `min(n, 16)` points and pads the remaining slots
-/// with the identity, so the result is always 16 wide. Note that a 17th point
-/// or beyond is *dropped*, not merely sorted late: a 17th neighbour is
-/// outside the coordination PTM models.
+/// Upstream sorts the first `min(n, 18)` points (`PTM_MAX_INPUT_POINTS - 1`).
+/// This test-side helper keeps 16 of them, padding the remaining slots with
+/// the identity so the result is always 16 wide: a 17th point or beyond is
+/// *dropped*, not merely sorted late.
 ///
 /// The central atom, if present, has no Voronoi face of its own and so sorts to
 /// the back with a zero area.

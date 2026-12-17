@@ -205,7 +205,7 @@ def main():
     out.append(f"//!     --out {args.out}")
     out.append("//! ```")
     out.append("//!")
-    out.append("//! `rotate_quaternion_into_fundamental_zone` selects the generator")
+    out.append("//! Upstream's `rotate_quaternion_into_fundamental_zone` selects the generator")
     out.append("//! with the largest `|q . g|` and rotates `q` by it, so each table's")
     out.append("//! length is exactly the order of the corresponding point group.")
     out.append("//!")

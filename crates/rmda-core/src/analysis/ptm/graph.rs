@@ -20,7 +20,7 @@ use crate::analysis::ptm::MAX_POINTS;
 /// `common[a][b] == c` records that `c` is the third vertex of the facet
 /// `(a, b, c)`, i.e. the neighbour reached by turning right from edge `a->b`.
 ///
-/// Returns `false` if the facets are not a closed manifold, which shows up as
+/// Returns `None` if the facets are not a closed manifold, which shows up as
 /// a directed edge appearing in two different facets.
 pub fn build_facet_map(
     num_facets: usize,
@@ -262,7 +262,7 @@ pub fn canonical_form_coloured(
     }
 
     // Convert the 0-based traversal order into a 1-based labelling, in reverse
-    // so each read sees an already-converted value.
+    // so each read of `[i]` happens before `[i]` itself is overwritten.
     for i in (0..num_nodes).rev() {
         canonical_labelling[i + 1] = (canonical_labelling[i] % num_nodes as i8) + 1;
     }

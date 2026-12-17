@@ -77,7 +77,9 @@ pub enum CnaMode {
     /// Single global cutoff.
     Fixed { cutoff: f64 },
     /// Two radii bracketing the nearest neighbours: the neighbours in
-    /// `(low, high]`, an exact 12 or 14 of them, bonded at `high`. Not an OVITO
+    /// `(low, high]`, an exact 12 or 14 of them, bonded at `high` (the 14
+    /// nearest are stored, those inside `low` included, so an atom whose
+    /// shell reaches past them is OTHER). Not an OVITO
     /// mode; [`CnaMode::Interval`] is Larsen's interval CNA.
     Shell { low: f64, high: f64 },
     /// Larsen's interval CNA (OVITO `IntervalCutoff`).
@@ -111,7 +113,7 @@ pub mod diamond {
     ];
 }
 
-/// Per-atom signature counters, emitted when `--cna-full` is given
+/// Per-atom signature counters, emitted when `rmda cna --full` is given
 /// (design §13.2).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SignatureCounts {
@@ -156,7 +158,7 @@ impl SignatureCounts {
 
 pub struct Cna {
     pub mode: CnaMode,
-    /// Emit the per-signature counter properties (design §13.2 `--cna-full`).
+    /// Emit the per-signature counter properties (design §13.2, `rmda cna --full`).
     pub full: bool,
 }
 
@@ -207,6 +209,25 @@ struct Neighbourhood {
 }
 
 impl Neighbourhood {
+    /// Keep only the slots set in `keep`, moved to the front in order.
+    fn retain_slots(&mut self, keep: u16) {
+        let mut w = 0;
+        for t in 0..self.len {
+            if keep & (1 << t) != 0 {
+                self.d2[w] = self.d2[t];
+                for a in 0..3 {
+                    self.dr[a][w] = self.dr[a][t];
+                }
+                w += 1;
+            }
+        }
+        for t in w..N_LARGE {
+            self.d2[t] = f64::MAX;
+        }
+        self.len = w;
+        self.pair = None;
+    }
+
     fn new() -> Self {
         Neighbourhood {
             d2: [f64::MAX; N_LARGE],
@@ -394,7 +415,14 @@ impl Cna {
                 let lo2 = low * low;
                 let hi2 = high * high;
                 let (keep, count) = count_within(nb, next_d2, |d2| d2 > lo2 && d2 <= hi2);
-                classify_exact(nb, keep, count, high)
+                // The signatures read the kept neighbours from slot 0 up, so the
+                // ones at or inside `low` are dropped from the front. A shell
+                // reaching past the stored slots cannot be analysed.
+                if keep.count_ones() as usize != count {
+                    return (OTHER, SignatureCounts::default());
+                }
+                nb.retain_slots(keep);
+                classify_exact(nb, (1u16 << count) - 1, count, high)
             }
             CnaMode::Interval => classify_interval(nb),
             // Handled by `run` before any per-atom k-NN scan.
@@ -536,8 +564,8 @@ fn small_cutoff(nb: &Neighbourhood) -> f64 {
 /// The first 8 neighbours are weighted as `√(d²/(3/4))` and the next 6 as
 /// `√d²`, then scaled by `1.207/14`. That weighting maps bcc's first shell
 /// (`a√3/2`) and second shell (`a`) onto the same value `a`, so the cutoff
-/// lands above the first shell but below the second — which is what keeps the
-/// 8/6 split the 444/666 signatures need.
+/// `1.207·a` lands above both shells and below the third (`a√2`): all 14 bond,
+/// which is what the 444/666 signatures need.
 fn large_cutoff(nb: &Neighbourhood) -> f64 {
     let mut sum = 0.0;
     for t in 0..8 {
@@ -1759,6 +1787,46 @@ mod tests {
             assert!(t.iter().all(|&x| x == diamond::OTHER), "{t:?}");
         }
 
+        /// Shell mode classifies the neighbours in `(low, high]`: an atom
+        /// with a crowding atom inside `low` is still FCC by its shell.
+        #[test]
+        fn shell_mode_ignores_a_neighbour_inside_low() {
+            let a = 3.615;
+            let (cell, mut pos) = fcc(2.0 * a);
+            // `fcc(2a)` is 2x2x2 cells of 2a; use cells of a in a 4x4x4 block.
+            pos.clear();
+            for ix in 0..4 {
+                for iy in 0..4 {
+                    for iz in 0..4 {
+                        for b in [
+                            [0.0, 0.0, 0.0],
+                            [0.0, 0.5, 0.5],
+                            [0.5, 0.0, 0.5],
+                            [0.5, 0.5, 0.0],
+                        ] {
+                            pos.push([
+                                (ix as f64 + b[0]) * a,
+                                (iy as f64 + b[1]) * a,
+                                (iz as f64 + b[2]) * a,
+                            ]);
+                        }
+                    }
+                }
+            }
+            let centre = pos[0];
+            pos.push([centre[0] + 0.3, centre[1] + 0.2, centre[2] + 0.1]);
+            let nn = a / 2f64.sqrt();
+            let t = run(
+                &cell,
+                &pos,
+                CnaMode::Shell {
+                    low: 0.6 * nn,
+                    high: 1.2 * nn,
+                },
+            );
+            assert_eq!(t[0], FCC, "{:?}", &t[..4]);
+        }
+
         /// A vacancy in FCC must flip its neighbours away from FCC, which
         /// proves the signature scan is actually local, not a global guess.
         #[test]
@@ -2064,9 +2132,12 @@ mod tests {
             "lc={lc} want {}",
             a * LARGE_SCALE
         );
-        // The cutoff must sit above the first shell (so 8 bond) and below the
-        // second (so 6 do not): that gap is exactly the BCC 8/6 split.
-        assert!(lc > nn, "lc={lc} must exceed first shell {nn}");
-        assert!(lc < second * LARGE_SCALE + second, "lc={lc}");
+        // The cutoff must sit above both shells (so all 14 bond) and below
+        // the third shell at a√2.
+        assert!(lc > second, "lc={lc} must exceed second shell {second}");
+        assert!(
+            lc < a * 2f64.sqrt(),
+            "lc={lc} must stay below the third shell"
+        );
     }
 }

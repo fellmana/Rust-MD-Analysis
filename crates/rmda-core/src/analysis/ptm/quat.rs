@@ -9,7 +9,8 @@
 //!
 //! [`rotate_into_structure_fundamental_zone`] fixes this by multiplying `q` by
 //! whichever point-group generator has the largest `|q . g|`, which lands the
-//! result in a single canonical representative of its coset. That is what makes
+//! result in the fundamental zone (not always a single canonical
+//! representative: see the tie caveat on `rotate_into_fundamental_zone`). That is what makes
 //! a quaternion usable for grain segmentation (design §15), where orientations
 //! have to be grouped and compared.
 //!
@@ -76,7 +77,8 @@ pub fn rotate_quaternion_into_icosahedral_fundamental_zone(q: &mut [f64; 4]) -> 
     rotate_into_fundamental_zone(&ICOSAHEDRAL, q)
 }
 
-/// Six-element `D3d` fundamental zone, for HCP.
+/// Six-rotation `D3` fundamental zone. Not what HCP orientations use: those go
+/// through the 12-element conventional table (`HCP_CONVENTIONAL`).
 pub fn rotate_quaternion_into_hcp_fundamental_zone(q: &mut [f64; 4]) -> usize {
     rotate_into_fundamental_zone(&HCP, q)
 }

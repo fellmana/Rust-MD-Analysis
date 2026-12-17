@@ -50,7 +50,7 @@ pub struct MatchResult {
     /// Nearest-neighbour distance implied by `scale`, in the caller's units.
     ///
     /// [`interatomic_distance`] of [`best_kind`], or `0.0` when nothing
-    /// matched. Computed by [`Ptm::classify`](crate::analysis::ptm::Ptm::classify).
+    /// matched. Set by `Ptm::finish`.
     pub interatomic_distance: f64,
     /// Lattice constant implied by `interatomic_distance`.
     ///
@@ -1034,7 +1034,7 @@ mod tests {
     /// Permuting tied neighbours must not change the verdict.
     ///
     /// An ideal crystal has whole shells at *identical* distance: FCC and HCP each
-    /// put 12 neighbours at exactly `a`, BCC 14, SC 6. So the order within a shell
+    /// put 12 neighbours at exactly `a`, BCC 8 and then 6, SC 6. So the order within a shell
     /// is a free choice, and whatever the neighbour list happens to produce, the
     /// matcher has to reach the same structure. The neighbour list breaks ties by
     /// atom index, but that is an arbitrary convention - a different host (OVITO,

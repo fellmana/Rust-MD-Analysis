@@ -425,7 +425,7 @@ mod tests {
         // `(G1 + G2) / 2` and Newton-Raphson only converges it to ~1e-11
         // relative, which leaves a small rotation error once the data is scaled
         // rather than normalised. This regime does not arise in real use, where
-        // the data arrives normalised to unit mean squared neighbour distance,
+        // the data arrives normalised to unit mean distance from the centroid,
         // so assert only that the residual is negligible rather than exact.
         assert!(rmsd < 1e-6, "rmsd = {rmsd}");
     }

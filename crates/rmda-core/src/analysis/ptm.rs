@@ -8,7 +8,7 @@
 //!    ascending distance order, with the central atom at `points[0]`.
 //! 2. Take the first `num_nbrs` of that ordering as the point set to classify.
 //! 3. **Normalise** it: translate the centroid to the origin and rescale so the
-//!    mean squared neighbour distance is 1.
+//!    mean distance from it (over all the points, centre included) is 1.
 //! 4. Enumerate the **convex hull**, canonicalise it into a graph, and look the
 //!    resulting graph up in the structure's table of known hull graphs.
 //! 5. For every automorphism of a matching graph, fit a rotation (QCP) and keep
@@ -19,7 +19,7 @@
 //! Step 1 is worth being precise about: upstream `ptm_index` asks the host for
 //! up to [`MAX_INPUT_POINTS`] already-ordered neighbours. [`Ptm::compute`]
 //! passes them by distance. OVITO 3.15 passes them in `ptm_preorder_neighbours`
-//! order (decreasing Voronoi solid angle over the 18 nearest), which
+//! order (decreasing Voronoi solid angle over the 18 nearest, `std::sort`), which
 //! [`Ptm::compute_ordered`] with [`NeighbourOrder::Voronoi`] reproduces: OVITO's
 //! types and RMSDs atom for atom on the reference snapshots (design §14.1).
 //!
@@ -166,7 +166,10 @@ pub mod output {
     pub const ALL: u32 =
         ORDERING | DEFORMATION_GRADIENT | TEMPLATE | CORRESPONDENCES | RESIDUAL | POLAR;
 
-    /// Parse one `--ptm-outputs` / `outputs=` name.
+    /// The names [`from_name`] takes, for error messages.
+    pub const NAMES: &str = "ordering|F|template|correspondences|residual|polar|all";
+
+    /// Parse one `--outputs` / `outputs=` name.
     pub fn from_name(name: &str) -> Option<u32> {
         Some(match name {
             "ordering" => ORDERING,

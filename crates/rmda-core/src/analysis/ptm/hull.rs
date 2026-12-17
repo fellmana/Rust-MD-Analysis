@@ -19,8 +19,8 @@ const INVISIBLE: u8 = 2;
 const BOTH: u8 = VISIBLE | INVISIBLE;
 const TOLERANCE: f64 = 1e-8;
 
-/// Incremental hull state, carried across calls so a caller can feed points in
-/// batches (upstream `convexhull_t`).
+/// Hull state (upstream `convexhull_t`). Upstream carries it across calls to
+/// feed points in batches; here `ok` stays false, so each call rebuilds it.
 #[derive(Clone)]
 pub struct ConvexHull {
     pub facets: [[i8; 3]; MAX_FACETS],
@@ -30,6 +30,12 @@ pub struct ConvexHull {
     pub barycentre: [f64; 3],
     pub num_facets: usize,
     pub num_prev: usize,
+    /// Upstream's "hull still valid, extend it" flag. Nothing here sets it
+    /// (upstream's matchers do, `ch->ok = ret >= 0`), so every call rebuilds
+    /// the hull from scratch. Extending instead can triangulate a square face
+    /// differently; measured against the OVITO captures, it changes no
+    /// structure type and moves rmsd only at the 1e-8 level, so the rebuild
+    /// stays.
     pub ok: bool,
 }
 
@@ -688,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn central_atom_inside_the_neighbour_hull_is_rejected() {
+    fn coplanar_neighbours_are_rejected_as_degenerate() {
         // Neighbours on a ring around the origin, all in the z = 0 plane with
         // it: no 3D hull exists, so the environment is rejected as degenerate.
         let mut points = vec![[0.0, 0.0, 0.0]];
@@ -706,9 +712,9 @@ mod tests {
     }
 
     #[test]
-    fn a_second_point_batch_extends_the_same_hull() {
-        // `get_convex_hull` is resumable: feeding a partial point set and then
-        // extending it must agree with running it once over the full set.
+    fn a_second_call_gives_the_single_shot_hull() {
+        // With `ok` never set, a call after a partial one rebuilds the hull
+        // from scratch, so it agrees with running once over the full set.
         let full = template_points(&tables::FCC_TEMPLATES[0], 13);
 
         let mut ch = ConvexHull::default();

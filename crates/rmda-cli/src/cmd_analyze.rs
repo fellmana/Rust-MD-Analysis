@@ -276,8 +276,7 @@ pub(crate) fn analyze_frame(
     let n = frame.natoms();
 
     // One neighbour index per frame, wide enough for every analysis that reads
-    // it. PTM sizes its radius from the frame density (`Ptm::search_radius`);
-    // cluster derives its own per frame (KNear has no radius until it asks).
+    // it. Cluster derives its own per frame (KNear has no radius until it asks).
     // `--rdf` and `--wc` build their own: their rmax / k-th shell exceed what
     // the shared cell list covers, deliberately.
     // PTM builds its own k-NN index, so it adds nothing here.

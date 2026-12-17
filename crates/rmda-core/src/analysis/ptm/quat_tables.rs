@@ -8,7 +8,7 @@
 //!     --out crates/rmda-core/src/analysis/ptm/quat_tables.rs
 //! ```
 //!
-//! `rotate_quaternion_into_fundamental_zone` selects the generator
+//! Upstream's `rotate_quaternion_into_fundamental_zone` selects the generator
 //! with the largest `|q . g|` and rotates `q` by it, so each table's
 //! length is exactly the order of the corresponding point group.
 //!
