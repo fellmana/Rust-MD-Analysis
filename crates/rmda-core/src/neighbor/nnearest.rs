@@ -1,167 +1,142 @@
 //! Fixed-k nearest neighbours (design §9.2).
 //!
-//! Doubles a probe radius over the cell list's build-time stencil until it
-//! holds at least `k` candidates (or a wider probe adds none), then returns the
-//! `k` closest, sorted by distance (closest first).
+//! Probes a radius around the atom, doubling it until it holds at least `k`
+//! candidates, then returns the `k` closest, sorted by distance (closest
+//! first). A probe within the cell list's [`CellList::max_query_cutoff`] walks
+//! the build-time stencil; when the `k`-th candidate lies beyond that, the
+//! search is repeated over a stencil wide enough for the radius, so the result
+//! is the true `k` nearest whatever the list was built for.
 
 use crate::error::Result;
 use crate::neighbor::cell_list::CellList;
 
+type Keyed = (f64, usize, [f64; 3], [i64; 3]);
+
 /// Return up to `k` nearest neighbours of atom `i` as `(atom_id, min_image
 /// displacement, squared distance)` in ascending distance order.
 ///
-/// `k==0` returns an empty list. Doubles the probe radius from the bin size
-/// until at least `k` image-pair candidates fall inside it (or a wider probe
-/// adds none), then sorts them.
+/// Each periodic image of another atom is a candidate of its own, so in a
+/// cell shorter than the `k`-th distance one atom can appear several times.
+/// Atom `i`'s own images are never candidates. `k == 0` returns an empty
+/// list; fewer than `k` come back only when the frame holds fewer (a
+/// non-periodic frame of fewer than `k + 1` atoms).
 pub fn nearest_k(
     cl: &CellList,
     i: usize,
     k: usize,
     out: &mut Vec<(u32, [f64; 3], f64)>,
 ) -> Result<()> {
-    out.clear();
-    if k == 0 {
-        return Ok(());
-    }
-    // Grow a search radius until k *image-pair* candidates are inside it.
-    // Using `neighbor_entries` (rather than a single minimum image per atom)
-    // is what keeps this correct when the cutoff exceeds half a cell width:
-    // a neighbour can then be reached through several images, and each is a
-    // genuine k-NN candidate. Since the returned set is exactly the pairs
-    // within the radius, the k smallest are the true k nearest as soon as
-    // there are at least k of them.
-    let mut radius = cl.binsize().max(f64::MIN_POSITIVE);
-    let mut entries: Vec<(usize, [f64; 3], [i64; 3])> = Vec::new();
-    let mut last_seen = 0usize;
-    loop {
-        entries.clear();
-        cl.neighbor_entries(i, radius, &mut entries)?;
-        if entries.len() >= k {
-            break;
-        }
-        // Stop when a wider probe adds no new candidates. `neighbor_entries`
-        // filters a build-time stencil by radius, so its output is monotone in
-        // the radius *and bounded by the stencil*: once two probes return the
-        // same set, no larger radius can ever add more — they would only
-        // re-walk the same bins (doubling on to 1e12 would be ~38 identical
-        // stencil walks per starved atom).
-        if entries.len() == last_seen {
-            break;
-        }
-        last_seen = entries.len();
-        if !radius.is_finite() || radius > 1e12 {
-            break;
-        }
-        radius *= 2.0;
-    }
-    entries.sort_by(|a, b| {
-        let da = a.1[0] * a.1[0] + a.1[1] * a.1[1] + a.1[2] * a.1[2];
-        let db = b.1[0] * b.1[0] + b.1[1] * b.1[1] + b.1[2] * b.1[2];
-        da.total_cmp(&db)
-            .then_with(|| a.0.cmp(&b.0))
-            .then_with(|| a.2[0].cmp(&b.2[0]))
-    });
-    out.reserve(k.min(entries.len()));
-    for (j, dr, _) in entries.iter().take(k) {
-        out.push((
-            *j as u32,
-            *dr,
-            dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2],
-        ));
-    }
-    Ok(())
+    nearest(cl, i, k, cl.binsize().max(f64::MIN_POSITIVE), out)
 }
 
-/// Like [`nearest_k`], but never returns the query atom itself.
+/// [`nearest_k`], starting from a wider first probe.
 ///
-/// [`nearest_k`] counts every image of atom `i` as a candidate, including the
-/// zero-shift copy of itself and any periodic images of itself. Those are not
-/// neighbours of anything, and in a cell small enough to bring an image back
-/// close they sort to the front: a 2x2x2 hexagonal cell puts images of the
-/// reference atom at distance ~0, so a plain k-NN is filled with ghosts.
+/// Kept under its own name for the callers (PTM, cluster `--knear`, the
+/// rotation-strain templates) that must never see the query atom: neither
+/// function returns it or its images, since the cell list's neighbour walk
+/// skips them; a ghost at distance 0 would displace a real neighbour from
+/// PTM's fixed-length prefix and make the match meaningless.
 ///
-/// CNA only needs a rough 12/14 and works around this by testing in larger
-/// cells. PTM cannot: its references read a fixed-length prefix of the nearest
-/// neighbours, so a single ghost at distance 0 both displaces a real neighbour
-/// out of the prefix and makes the match meaningless. Hence this variant,
-/// which filters the query atom out of the candidate set *before* selecting.
+/// The first probe is at `2 * binsize` rather than `binsize`. The build-time
+/// stencil is walked whole on every probe and the radius only filters it, so
+/// a probe that is going to be thrown away costs as much as the one kept: at
+/// k = 18 in an FCC crystal a probe at `binsize` holds only the 12 first-shell
+/// neighbours. A density-derived radius, `(3k / 4πρ)^(1/3)`, undercounts
+/// against a close-packed lattice and never beat skipping the first probe.
+/// `2 * binsize` is also the second probe of a doubling from `binsize`, so the
+/// two functions return the same set.
 pub fn nearest_k_excluding_self(
     cl: &CellList,
     i: usize,
     k: usize,
     out: &mut Vec<(u32, [f64; 3], f64)>,
 ) -> Result<()> {
+    nearest(cl, i, k, cl.binsize().max(f64::MIN_POSITIVE) * 2.0, out)
+}
+
+fn nearest(
+    cl: &CellList,
+    i: usize,
+    k: usize,
+    radius0: f64,
+    out: &mut Vec<(u32, [f64; 3], f64)>,
+) -> Result<()> {
     out.clear();
     if k == 0 {
         return Ok(());
     }
-    // One probe at `2 * binsize`, then fall back to doubling if that is still
-    // not enough.
-    //
-    // `neighbor_entries` fixes its bin stencil at build time and uses the cutoff
-    // only to filter what that stencil already returned, so every extra probe
-    // re-walks identical bins and redoes identical per-candidate minimum-image
-    // work in order to loosen a filter. Doubling from `binsize` would make the
-    // 500k Al snapshot pay two stencil walks for every atom at k=18:
-    // 14 neighbours at binsize, then 97 candidates at 8.0065 A, ~80 of them
-    // discarded after full price. The walk dominates, not the sort, so the win is
-    // in taking one probe instead of two.
-    //
-    // Starting at `2 * binsize` rather than at a density-derived radius is
-    // deliberate. `r = (3k / 4*pi*rho)^(1/3)` predicts where the k-th neighbour
-    // sits, but it assumes an ideal gas and so undercounts against a
-    // close-packed lattice; tuning its margin only traded one guess for another
-    // and never beat simply skipping the probe that was going to be thrown away.
-    // `2 * binsize` is also the second probe of a doubling from `binsize`, so
-    // every cutoff reachable here is one that doubling would reach too.
-    let mut radius = cl.binsize().max(f64::MIN_POSITIVE) * 2.0;
-
     let mut entries: Vec<(usize, [f64; 3], [i64; 3])> = Vec::new();
-    let mut last_seen = 0usize;
+    let mut keyed: Vec<Keyed> = Vec::new();
+
+    // The fast path: probes over the build-time stencil, which holds every
+    // pair within `max_query_cutoff` and, beyond it, only what its bins
+    // happen to contain. Its `k` closest are exact when the `k`-th of them is
+    // within `max_query_cutoff`: nothing outside the stencil is that close.
+    let limit = cl.max_query_cutoff();
+    let mut radius = radius0;
     loop {
-        entries.clear();
         cl.neighbor_entries(i, radius, &mut entries)?;
-        // Drop every image of the query atom, then judge sufficiency on what is
-        // left rather than on the raw pair count.
+        entries.retain(|e| e.0 != i);
+        if entries.len() >= k || radius >= limit {
+            break;
+        }
+        radius = (radius * 2.0).min(limit);
+    }
+    if entries.len() >= k {
+        select(&mut entries, &mut keyed, k);
+        if keyed[k - 1].0 <= limit * limit {
+            return finish(&keyed, k, out);
+        }
+        // The k-th found is beyond the stencil's sure reach: search again
+        // out to it, over a stencil wide enough to hold it.
+        radius = keyed[k - 1].0.sqrt();
+    }
+
+    // The covering path: every pair within `radius` is found, so the first
+    // radius holding `k` candidates gives the true `k` nearest.
+    let any_periodic = cl.cell().pbc.iter().any(|&p| p);
+    let mut last_seen = usize::MAX;
+    loop {
+        cl.neighbor_entries_covering(i, radius, &mut entries)?;
         entries.retain(|e| e.0 != i);
         if entries.len() >= k {
             break;
         }
-        // Same monotone-stencil stop as [`nearest_k`]: the build-time stencil
-        // bounds what any probe can return, so a probe that gains nothing never
-        // will, and doubling from `2 * binsize` to 1e12 would be ~38 re-walks of
-        // the same bins per starved atom.
-        if entries.len() == last_seen {
+        // A non-periodic frame has finitely many atoms: once the stencil
+        // spans the grid and a doubling adds none, there are no more. A
+        // periodic one adds images as the radius grows, unless it holds no
+        // other atom at all.
+        let exhausted = entries.len() == last_seen
+            && cl.stencil_covers_grid(radius)
+            && (!any_periodic || entries.is_empty());
+        if exhausted || !radius.is_finite() || radius > 1e12 {
             break;
         }
         last_seen = entries.len();
-        if !radius.is_finite() || radius > 1e12 {
-            break;
-        }
         radius *= 2.0;
     }
+    select(&mut entries, &mut keyed, k);
+    finish(&keyed, k, out)
+}
 
-    // Sort on a precomputed squared distance: recomputing both sides in the
-    // comparator would pay ~6 multiplies per comparison over the whole
-    // candidate set.
-    let mut keyed: Vec<(f64, usize, [f64; 3], [i64; 3])> = entries
-        .into_iter()
-        .map(|(j, dr, img)| {
-            let d2 = dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2];
-            (d2, j, dr, img)
-        })
-        .collect();
-    // Select the k smallest, then sort only those. The candidate set is ~25x k
-    // at the default probe (k = 18, ~450 candidates), so a full sort spent most
-    // of its time ordering entries that are thrown away.
-    //
-    // The order is the one a stable `sort_by` on (d2, j, image x) produces:
-    // entries tied on all three are images of one atom differing in y/z
-    // shift, which `scan_within` emits in ascending (y, z) shift order, so a
-    // stable sort leaves them in that order. Comparing the y and z shifts too
-    // makes the key a strict total order that reproduces it, and with a strict
-    // total order an unstable selection gives exactly the same prefix.
-    let key = |a: &(f64, usize, [f64; 3], [i64; 3]), b: &(f64, usize, [f64; 3], [i64; 3])| {
+/// The `k` smallest of `entries` into `keyed`, sorted.
+///
+/// Keyed on a precomputed squared distance, so the comparator does not
+/// recompute both sides. The candidate set is ~25x `k` at the default probe,
+/// so the `k` smallest are selected first and only they are sorted.
+///
+/// The key (d², atom, image shift) is a strict total order: entries tied on
+/// distance and atom are images of one atom, told apart by their shift. It is
+/// the order a stable sort on (d², atom, x shift) gives over `scan_within`'s
+/// emission order (ascending y, z shift), and with a strict order an unstable
+/// selection gives exactly the same prefix.
+fn select(entries: &mut Vec<(usize, [f64; 3], [i64; 3])>, keyed: &mut Vec<Keyed>, k: usize) {
+    keyed.clear();
+    keyed.extend(entries.drain(..).map(|(j, dr, img)| {
+        let d2 = dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2];
+        (d2, j, dr, img)
+    }));
+    let key = |a: &Keyed, b: &Keyed| {
         a.0.total_cmp(&b.0)
             .then_with(|| a.1.cmp(&b.1))
             .then_with(|| a.3.cmp(&b.3))
@@ -171,6 +146,9 @@ pub fn nearest_k_excluding_self(
         keyed.truncate(k);
     }
     keyed.sort_unstable_by(key);
+}
+
+fn finish(keyed: &[Keyed], k: usize, out: &mut Vec<(u32, [f64; 3], f64)>) -> Result<()> {
     out.reserve(k.min(keyed.len()));
     for (d2, j, dr, _) in keyed.iter().take(k) {
         out.push((*j as u32, *dr, *d2));
@@ -287,7 +265,8 @@ mod tests {
             let mut last_seen = 0usize;
             loop {
                 entries.clear();
-                cl.neighbor_entries(i, radius, &mut entries).unwrap();
+                cl.neighbor_entries_covering(i, radius, &mut entries)
+                    .unwrap();
                 entries.retain(|e| e.0 != i);
                 if entries.len() >= k || entries.len() == last_seen || radius > 1e12 {
                     break;
@@ -357,5 +336,67 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The `k` nearest are the true ones when the `k`-th lies beyond the
+    /// list's stencil: a list built for 1 Å asked for 30 neighbours (~1.9 Å),
+    /// checked against every atom by brute force.
+    #[test]
+    fn k_nearest_beyond_the_stencil_are_the_true_ones() {
+        let l = 14.0;
+        let cell = UnitCell::orthorhombic(l, l, l);
+        let mut s = 7u64;
+        let mut next = || {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (s >> 11) as f64 / (1u64 << 53) as f64 * l
+        };
+        let pos: Vec<[f64; 3]> = (0..3000).map(|_| [next(), next(), next()]).collect();
+        let cl = CellList::build(&cell, &pos, 1.0).unwrap();
+        assert!(cl.max_query_cutoff() < 1.5, "{}", cl.max_query_cutoff());
+        let k = 30;
+        let mut out = Vec::new();
+        let mut beyond = 0;
+        for i in (0..pos.len()).step_by(7) {
+            let mut want: Vec<f64> = (0..pos.len())
+                .filter(|&j| j != i)
+                .map(|j| {
+                    let d: Vec<f64> = (0..3)
+                        .map(|a| {
+                            let x = pos[j][a] - pos[i][a];
+                            x - l * (x / l).round()
+                        })
+                        .collect();
+                    d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+                })
+                .collect();
+            want.sort_by(f64::total_cmp);
+            want.truncate(k);
+            if want[k - 1].sqrt() > cl.max_query_cutoff() {
+                beyond += 1;
+            }
+            for f in [nearest_k, nearest_k_excluding_self] {
+                f(&cl, i, k, &mut out).unwrap();
+                let got: Vec<f64> = out.iter().map(|e| e.2).collect();
+                for (g, w) in got.iter().zip(&want) {
+                    assert!((g - w).abs() < 1e-9, "atom {i}: {got:?}\nvs {want:?}");
+                }
+                assert_eq!(got.len(), k);
+            }
+        }
+        assert!(beyond > 100, "the case is not exercised: {beyond}");
+    }
+
+    /// A non-periodic frame with fewer atoms than `k` returns them all.
+    #[test]
+    fn a_small_open_frame_returns_every_other_atom() {
+        let mut cell = UnitCell::orthorhombic(50.0, 50.0, 50.0);
+        cell.pbc = [false; 3];
+        let pos = vec![[1.0, 1.0, 1.0], [2.0, 1.0, 1.0], [40.0, 40.0, 40.0]];
+        let cl = CellList::build(&cell, &pos, 1.5).unwrap();
+        let mut out = Vec::new();
+        nearest_k(&cl, 0, 5, &mut out).unwrap();
+        assert_eq!(out.iter().map(|e| e.0).collect::<Vec<_>>(), [1, 2]);
     }
 }

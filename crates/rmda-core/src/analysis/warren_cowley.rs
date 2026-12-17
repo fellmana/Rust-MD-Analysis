@@ -10,11 +10,12 @@
 //! neighbours in shell `m` of an `i` atom, and `c_j` is the concentration of `j`
 //! in the system.
 //!
-//! **Sign convention.** `alpha = 0` is a random alloy. `p > c` means `j` is
-//! enriched around `i`, so `alpha < 0`: negative is clustering, i.e. short-range
-//! order. `p < c` means `j` is depleted, so `alpha > 0`: positive is repulsion,
-//! i.e. segregation (design §18.1). Glossing the positive case as "clustering"
-//! is backwards; the reference implementation's own README states it correctly.
+//! **Sign convention** (design §18.1). `alpha = 0` is a random alloy. `p > c`
+//! means `j` is enriched around `i`, so `alpha < 0`; `p < c` means `j` is
+//! depleted, so `alpha > 0`. For `i != j`, negative is i–j ordering (unlike
+//! pairs preferred) and positive is i–j avoidance, i.e. segregation. For
+//! `i == j` it reads the other way round: negative is like-atom clustering and
+//! positive is like atoms avoiding each other.
 //!
 //! **Shells are k-nearest ranks, not radii.** `nneigh` holds the cumulative
 //! neighbour counts that end each shell, exactly as OVITO's `nneigh=[0, 12, 18]`
@@ -40,13 +41,12 @@
 //!    nothing in the output would say so.
 //!
 //!    Here a short list is never measured. `validate` refuses `k + 1 > n`, and
-//!    the search widens within the cell list's stencil, which is built at 1.5x
-//!    the radius the frame's mean density gives for the k-th neighbour: enough
-//!    for an atom whose neighbourhood is half empty (beside a void or a free
-//!    surface needs ~1.26x). An atom that still finds fewer than `k` (one far
-//!    from all others, e.g. a sputtered atom in vacuum) is left out of every
-//!    shell and counted in `wc_atoms_skipped`, never measured on a truncated
-//!    list.
+//!    the search returns the true `k` nearest however far they are, as OVITO's
+//!    nearest-neighbour finder does, so an atom far from all others (a
+//!    sputtered atom in vacuum) is measured on distant neighbours; use
+//!    `--edge-correct` or a selection to leave such atoms out. An atom that
+//!    still finds fewer than `k` would be left out of every shell and counted
+//!    in `wc_atoms_skipped`, never measured on a truncated list.
 //! 2. *Concentrations use the distinct types present*, not `1..=ntypes`, matching
 //!    `np.unique` in the reference. A frame whose types are `{1, 7}` gets a 2x2
 //!    matrix; using the maximum index would add a row of `NaN` for every type
@@ -105,9 +105,9 @@ use crate::neighbor::nnearest::nearest_k_excluding_self;
 /// Where the `k`-th neighbour is expected to sit, from the mean density.
 ///
 /// The same estimate `analysis::cluster` uses for its k-nearest mode (1.5x the
-/// ideal-gas radius). It sizes the cell list, whose stencil bounds how far
-/// `nearest_k_excluding_self` can widen its probe: an atom with fewer than `k`
-/// neighbours within it is skipped (see the module notes), not measured short.
+/// ideal-gas radius). It sizes the cell list's bins; `nearest_k_excluding_self`
+/// returns the true `k` nearest whatever the list's reach, walking a wider
+/// stencil for an atom whose `k`-th neighbour lies beyond it.
 fn knear_radius(k: usize, rho: f64) -> f64 {
     crate::analysis::knear_radius(k, rho)
 }
@@ -118,7 +118,9 @@ const WC_GRAIN: usize = 1024;
 
 /// Per-atom status word of the shell histogram rows.
 const STATUS_MEASURED: u16 = 1;
-/// Fewer than `k` neighbours (unreachable after `validate`; kept as a tripwire).
+/// Fewer than `k` neighbours: a non-periodic frame whose atoms are fewer than
+/// `k + 1` is refused by `validate`, so this marks an atom the search could
+/// not fill (kept as a tripwire).
 const STATUS_SHORT: u16 = 2;
 /// Excluded by `edge_correct`: a free surface nearer than its k-th neighbour.
 const STATUS_SURFACE: u16 = 3;
@@ -179,8 +181,11 @@ pub struct WarrenCowley {
     pub nneigh: Vec<usize>,
     /// Use only selected atoms as central atoms.
     ///
-    /// Concentrations are then computed over the selected atoms *and their
-    /// outermost-shell neighbours*, as in the reference: measuring a region's
+    /// Concentrations are then computed over the measured selected atoms
+    /// *and their neighbours out to the outermost shell*, as in the
+    /// reference (a selected atom skipped as short of neighbours, or by
+    /// `--edge-correct` as too near a surface, is not in that set, and
+    /// neither are its neighbours): measuring a region's
     /// order against the global composition of a box that is mostly something
     /// else reports segregation of the region from the rest of the cell, not
     /// order within the region.
@@ -352,8 +357,7 @@ impl Analysis for WarrenCowley {
         }
 
         // Own cell list at the density estimate, the same radius `cutoffs_for`
-        // reports. A shared narrower list would truncate the stencil and shorten
-        // shells near the box edge, which is exactly where the count is checked.
+        // reports, so the bins suit the search whatever list a caller shares.
         let rho = n as f64 / frame.cell.volume();
         let radius = knear_radius(k, rho);
         let positions = &frame.particles.positions[..n];
@@ -1393,9 +1397,7 @@ mod tests {
     #[test]
     fn the_result_does_not_depend_on_a_shared_cell_list_being_present() {
         // The module builds its own list, so passing a narrower one in must change
-        // nothing. A shared narrow list would truncate the stencil and shorten
-        // shells near the box edge, which is exactly what the six-neighbour SC
-        // shell at the box face depends on.
+        // nothing, including the six-neighbour SC shell at the box face.
         let f = sc_typed(8, 3.0, |i, _, _| match i {
             7 => 3,
             i if i % 2 == 0 => 1,
@@ -1447,8 +1449,7 @@ mod tests {
     fn the_probe_radius_grows_until_every_central_atom_can_see_k_neighbours() {
         // A frame with one dense block and one sparse block: the density
         // estimate is set by the mean, so the first probe cannot serve every
-        // atom and the search has to widen within the stencil. No atom may be
-        // skipped.
+        // atom and the search has to widen past it. No atom may be skipped.
         let mut pd = ParticleData::with_capacity(2 * 6 * 6 * 6);
         let mut id = 0i64;
         for (base, n) in [(0.0f64, 6usize), (60.0, 3usize)] {

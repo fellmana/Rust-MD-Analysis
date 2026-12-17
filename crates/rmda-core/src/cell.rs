@@ -747,7 +747,7 @@ impl UnitCell {
     /// vector of the lattice spanned by the periodic rows. Pack the periodic
     /// rows as a rank-`d` basis; successive minima satisfy `λ_d ≤ M` with `M`
     /// the longest basis row, so with `V` the covolume in the span
-    /// (`λ₁···λ_d = V`) this gives `λ₁ ≥ V / M^(d−1)`. Rank 1 is exact. On an
+    /// (`λ₁···λ_d ≥ V`, Minkowski) this gives `λ₁ ≥ V / M^(d−1)`. Rank 1 is exact. On an
     /// orthogonal cell `V = ∏|rows|` and `M = max|rows|`, so the bound is the
     /// shortest row — identical to ASE's threshold there, stricter only where
     /// ASE would be wrong.
@@ -1374,8 +1374,6 @@ mod tests {
         }
     }
 
-    /// `lamda2x` and `shift_vector` are the same sum with different arguments, so they must agree
-    /// on the unit basis.
     #[test]
     /// `min_image` receives a *displacement*, so its fractional reduction must ignore the origin.
     ///
@@ -1424,6 +1422,8 @@ mod tests {
         assert!(a.iter().zip(b.iter()).all(|(x, y)| nearly(*x, *y)));
     }
 
+    /// `lamda2x` and `shift_vector` are the same sum with different arguments, so they must agree
+    /// on the unit basis.
     #[test]
     fn lamda2x_and_shift_vector_agree() {
         let cell = UnitCell::from_matrix(

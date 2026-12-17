@@ -2168,12 +2168,14 @@ fourteenth digit. On an exactly symmetric input the number is 0.
 | `--per-particle` | also write the per-atom matrix (`-o` needs this) |
 | `--edge-correct` | measure only atoms deeper below a free surface than their own k-th neighbour (thin films, clusters) |
 
-**Read the sign before the number.** Negative α means the pair likes each other's
-company (short-range order); positive means it avoids itself. `α = −1` is the
-extreme: every neighbour is the other species where that species is a minority.
-`α = 0` is a random alloy; a single-species frame returns all zeros. Note `α₂₂ = +1/9` above: the face centres are *less* ordered
-with themselves than a random alloy would be, because they see themselves 8 times
-out of 12 against a global 9 out of 12.
+**Read the sign before the number.** Negative `αᵢⱼ` means `j` is more common
+around `i` than in the frame: for `i ≠ j` the pair orders (short-range order), for
+`i = j` like atoms cluster. Positive means `j` is rarer around `i` than in the
+frame: the pair avoids each other. `αᵢⱼ` runs from `1 − 1/c_j` (every neighbour a
+`j`) to 1 (no `j` neighbour), so −1 to 1 in an equiatomic binary; `α = 0` is a
+random alloy, and a single-species frame returns all zeros. Note `α₂₂ = +1/9`
+above: a face centre sees other face centres 8 times out of 12, slightly less often
+than the global 9 out of 12.
 
 **The scalar names carry type *ids*, so the ids are on stderr.** `wc_m1_7_2` is
 species 2 around species 7; without the `wc: ... types=` line that is not

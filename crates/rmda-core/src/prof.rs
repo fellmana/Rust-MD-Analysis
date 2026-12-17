@@ -292,8 +292,10 @@ pub fn active_stages() -> Vec<String> {
         .collect()
 }
 
-/// Reset all accumulators, keeping names registered.
+/// Reset all accumulators, keeping names registered. Threads' un-flushed
+/// counters are drained first, so none of their residue surfaces later.
 pub fn reset() {
+    flush_all_threads();
     let reg = REGISTRY.read().unwrap_or_else(|e| e.into_inner());
     for c in reg.iter() {
         c.nanos.store(0, Ordering::Relaxed);
@@ -618,10 +620,10 @@ pub fn flush_phases() {
     MY_ACC.with(drain_into_global);
 }
 
-/// Drain every thread's counters, then snapshot.
+/// Drain every thread's counters into the global table.
 ///
-/// Call after a parallel region has joined: workers are finished by then, so
-/// their residue is recoverable and the call counts are exact.
+/// Call after a parallel region has joined: no worker is adding to its
+/// counters then, so the call counts are exact.
 pub fn flush_all_threads() {
     let accs: Vec<Arc<Mutex<PhaseAcc>>> = ACCS.read().unwrap_or_else(|e| e.into_inner()).clone();
     for a in accs {

@@ -258,29 +258,11 @@ impl ClusterMode {
     }
 }
 
-/// Starting search radius that should contain `k` neighbours per atom at number
-/// density `rho`, with a safety factor.
-///
-/// `r = (3k / (4*pi*rho))^(1/3)` is the exact radius for a *uniform* fluid, so
-/// it is a starting point and not an answer: a clustered frame has a local
-/// density above the mean, and the true k-th neighbour can sit further out. The
-/// factor covers the ordinary case and the k-nearest loop doubles until every
-/// atom really has `k`, so an underestimate costs a rebuild rather than a wrong
-/// partition.
-fn knear_radius(k: usize, rho: f64) -> f64 {
-    if rho <= 0.0 {
-        return f64::INFINITY;
-    }
-    (3.0 * k as f64 / (4.0 * std::f64::consts::PI * rho)).cbrt() * 1.5
-}
-
-/// Most doublings of [`knear_radius`] before giving up.
-///
-/// Eight doublings reach 256x the density estimate, which covers a frame
-/// whose densest region is orders of magnitude above its mean. Past that the frame is not one a
-/// fixed-k cluster analysis describes well, and the error says so instead of
-/// quietly bonding fewer than `k` neighbours.
-const KNEAR_MAX_WIDENINGS: usize = 8;
+// The `--knear` cell list's bin size. In a clustered frame an atom in a sparse
+// region has its `k`-th neighbour further out than this; the k-nearest search
+// then walks a wider stencil for it, so the estimate only sets the cost, not
+// the answer.
+use crate::analysis::knear_radius;
 
 /// Atoms per bond-generation task. Small so a 40k-atom frame still spreads over
 /// every thread; the result does not depend on it (unions run in atom order).
@@ -766,54 +748,35 @@ impl Analysis for ClusterAnalysis {
             ClusterMode::KNear { k } => {
                 // Minimum-image bonds, so a cluster wraps the periodic boundary
                 // with no seam: `nearest_k_excluding_self` already reports
-                // image-shifted candidates.
-                //
-                // `nearest_k` reads neighbours out of a stencil fixed when the
-                // list was built, so a list that is too narrow does not search
-                // further -- it returns fewer than `k` and says nothing. Starting
-                // from the density estimate and widening until every atom really
-                // has `k` is what turns that silent shortfall into a loop
-                // condition.
+                // image-shifted candidates. It returns the true `k` nearest
+                // whatever radius the list is built at (a narrow list costs a
+                // wider walk, not a wrong answer), so the density estimate
+                // only sizes the bins.
                 let rho = n as f64 / frame.cell.volume();
-                let mut radius = knear_radius(k, rho);
-                let mut complete = false;
-                for _ in 0..=KNEAR_MAX_WIDENINGS {
-                    if !radius.is_finite() || radius <= 0.0 {
-                        return Err(Error::invalid(
-                            "cluster --knear needs a cell with positive volume",
-                        ));
-                    }
-                    let list = CellList::build(&frame.cell, &pos, radius)?;
-                    let _t = crate::prof::StageTimer::start("cluster.bonds");
-                    complete =
-                        bond_in_batches(par, n, &mut forest, |i, entries: &mut Vec<_>, bonds| {
-                            nearest_k_excluding_self(&list, i, k, entries)?;
-                            // Every returned pair is unioned, including `j < i`: the
-                            // k nearest is *not* symmetric -- two atoms at very
-                            // different densities can have each other outside their
-                            // own k -- so a `j > i` test would silently drop bonds.
-                            for &(j, dr, _) in entries.iter() {
-                                bonds.push((i as u32, j, dr));
-                            }
-                            Ok(entries.len() >= k)
-                        })?;
-                    if complete {
-                        break;
-                    }
-                    // Discard the partial bonds before retrying: they came from a
-                    // list too narrow to answer, and a union-find cannot be
-                    // un-unioned. Starting clean also keeps the retry's answer a
-                    // function of the final list alone.
-                    forest = Forest::new(n, weighted);
-                    radius *= 2.0;
+                let radius = knear_radius(k, rho);
+                if !radius.is_finite() || radius <= 0.0 {
+                    return Err(Error::invalid(
+                        "cluster --knear needs a cell with positive volume",
+                    ));
                 }
+                let list = CellList::build(&frame.cell, &pos, radius)?;
+                let _t = crate::prof::StageTimer::start("cluster.bonds");
+                let complete =
+                    bond_in_batches(par, n, &mut forest, |i, entries: &mut Vec<_>, bonds| {
+                        nearest_k_excluding_self(&list, i, k, entries)?;
+                        // Every returned pair is unioned, including `j < i`: the
+                        // k nearest is *not* symmetric -- two atoms at very
+                        // different densities can have each other outside their
+                        // own k -- so a `j > i` test would silently drop bonds.
+                        for &(j, dr, _) in entries.iter() {
+                            bonds.push((i as u32, j, dr));
+                        }
+                        Ok(entries.len() >= k)
+                    })?;
                 if !complete {
                     return Err(Error::invalid(format!(
-                        "cluster --knear {k} found no radius within {}x the density \
-                         estimate that gives every atom {k} neighbours; the frame's local \
-                         density is too far above its mean for a fixed-k cluster \
-                         analysis",
-                        1u64 << KNEAR_MAX_WIDENINGS
+                        "cluster --knear {k}: an atom has fewer than {k} other atoms to \
+                         bond (a non-periodic frame of {n} atoms)"
                     )));
                 }
             }

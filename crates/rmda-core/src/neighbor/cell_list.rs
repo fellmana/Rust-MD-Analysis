@@ -297,37 +297,25 @@ impl<'a> CellList<'a> {
             1 => self.ny as i64,
             _ => self.nz as i64,
         };
-        let periodic = self.cell.pbc[axis];
-        let mut out: Vec<i64> = Vec::with_capacity((2 * r + 1) as usize);
-        for k in -r..=r {
-            let raw = home + k;
-            let v = if periodic {
-                raw.rem_euclid(n)
-            } else if raw < 0 || raw >= n {
-                continue;
-            } else {
-                raw
-            };
-            if !out.contains(&v) {
-                out.push(v);
-            }
-            if out.len() as i64 == n {
-                break; // whole axis covered
-            }
+        // `home - r, home - r + 1, ...` are distinct modulo `n` until `n` of
+        // them, so taking at most `n` needs no duplicate check (which would
+        // be quadratic in a wide stencil).
+        if self.cell.pbc[axis] {
+            let len = (2 * r + 1).min(n);
+            (0..len).map(|k| (home - r + k).rem_euclid(n)).collect()
+        } else {
+            ((home - r).max(0)..=(home + r).min(n - 1)).collect()
         }
-        out
     }
 
-    /// Head of bin chain at linear index.
+    /// First atom in the bin at a linear index, or -1 when empty.
     #[inline]
-    /// First atom in a bin, or -1 when empty.
     pub fn bin_head(&self, lin: usize) -> i64 {
         as_i64(self.binhead[lin])
     }
 
-    /// Next atom in bin chain.
+    /// Next atom in the bin chain, or -1 at the end.
     #[inline]
-    /// Next atom in the chain, or -1 at the end.
     pub fn bin_next(&self, atom: usize) -> i64 {
         as_i64(self.bins[atom])
     }
@@ -436,6 +424,13 @@ impl<'a> CellList<'a> {
     /// common single-image case), so the same neighbour atom can legitimately
     /// appear more than once when the cutoff exceeds half the cell width —
     /// exactly what LAMMPS emits, with the image recoverable from the shift.
+    ///
+    /// Atom `i`'s own periodic images are never reported, whatever the cell
+    /// size (LAMMPS lists them in a cell shorter than the cutoff).
+    ///
+    /// Exact up to [`CellList::max_query_cutoff`]; a wider `cutoff` returns
+    /// only what the build-time stencil holds (see
+    /// [`CellList::neighbor_entries_covering`]).
     pub fn neighbor_entries(
         &self,
         i: usize,
@@ -443,9 +438,65 @@ impl<'a> CellList<'a> {
         out: &mut Vec<(usize, Coord3, [i64; 3])>,
     ) -> Result<()> {
         out.clear();
-        self.scan_within(self.positions[i], cutoff, Some(i), |j, dr, shift| {
+        self.scan_within_reach(
+            self.positions[i],
+            cutoff,
+            Some(i),
+            self.reach,
+            |j, dr, shift| out.push((j, dr, shift)),
+        )
+    }
+
+    /// [`CellList::neighbor_entries`] for any `cutoff`: the stencil is widened
+    /// past the build-time one when `cutoff` exceeds
+    /// [`CellList::max_query_cutoff`], so the set is every pair within
+    /// `cutoff`. The wider walk costs more; at or below `max_query_cutoff`
+    /// this is `neighbor_entries`.
+    pub fn neighbor_entries_covering(
+        &self,
+        i: usize,
+        cutoff: f64,
+        out: &mut Vec<(usize, Coord3, [i64; 3])>,
+    ) -> Result<()> {
+        out.clear();
+        let reach = self.reach_for(cutoff);
+        self.scan_within_reach(self.positions[i], cutoff, Some(i), reach, |j, dr, shift| {
             out.push((j, dr, shift))
         })
+    }
+
+    /// The stencil half-width whose walk holds every atom within `cutoff` of
+    /// a point: the build-time reach, widened to `⌈cutoff / width⌉` on the
+    /// narrowest bin, and no wider than the largest axis (a wider stencil
+    /// only revisits bins).
+    fn reach_for(&self, cutoff: f64) -> i64 {
+        if cutoff <= self.max_query_cutoff() {
+            return self.reach;
+        }
+        let most = self.nx.max(self.ny).max(self.nz) as i64;
+        let want = (cutoff / self.binsize()).ceil();
+        if want.is_finite() && want < most as f64 {
+            (want as i64).max(self.reach)
+        } else {
+            most.max(self.reach)
+        }
+    }
+
+    /// Whether the stencil [`CellList::neighbor_entries_covering`] walks at
+    /// `cutoff` spans every bin on every axis, so that a wider cutoff can only
+    /// add periodic images.
+    pub fn stencil_covers_grid(&self, cutoff: f64) -> bool {
+        let r = self.reach_for(cutoff);
+        [(self.nx, 0), (self.ny, 1), (self.nz, 2)]
+            .iter()
+            .all(|&(n, d)| {
+                let n = n as i64;
+                if self.cell.pbc[d] {
+                    2 * r + 1 >= n
+                } else {
+                    r + 1 >= n
+                }
+            })
     }
 
     /// Core candidate scan, pushing each accepted neighbour straight into the
@@ -459,18 +510,26 @@ impl<'a> CellList<'a> {
     /// The stencil and per-axis dedup are computed once per query; `visit`
     /// fires only for pairs inside `cutoff`, so the indirect call costs ~1 per
     /// accepted neighbour, not per candidate.
-    fn scan_within<F>(
+    fn scan_within<F>(&self, p: Coord3, cutoff: f64, skip: Option<usize>, visit: F) -> Result<()>
+    where
+        F: FnMut(usize, Coord3, [i64; 3]),
+    {
+        self.scan_within_reach(p, cutoff, skip, self.reach, visit)
+    }
+
+    /// [`CellList::scan_within`] over a stencil of half-width `r` bins.
+    fn scan_within_reach<F>(
         &self,
         p: Coord3,
         cutoff: f64,
         skip: Option<usize>,
+        r: i64,
         mut visit: F,
     ) -> Result<()>
     where
         F: FnMut(usize, Coord3, [i64; 3]),
     {
         let (ix, iy, iz) = self.bin_of(p);
-        let r = self.reach;
         let cut2 = cutoff * cutoff;
 
         // dedupe the stencil per axis so each candidate atom is visited once
@@ -532,9 +591,11 @@ impl<'a> CellList<'a> {
         Ok(())
     }
 
-    /// Neighbours of `i` within `cutoff` using the single nearest image per
-    /// neighbour atom. Equivalent to [`CellList::neighbor_entries`] whenever the
-    /// cutoff is smaller than every cell width, which is the normal case.
+    /// Neighbours of `i` within `cutoff`, as `(j, dr)`: [`CellList::neighbor_entries`]
+    /// without the image shift. Every image of `j` within `cutoff` is an entry,
+    /// so `j` appears more than once only when the cutoff exceeds half a cell
+    /// height; `i`'s own images are never entries. Exact up to
+    /// [`CellList::max_query_cutoff`].
     ///
     /// `out` is cleared but its capacity kept, so a loop over atoms allocates
     /// it once and then reuses it — no per-query buffer.

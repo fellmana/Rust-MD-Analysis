@@ -2686,8 +2686,8 @@ large a/2<111> loops (13–41 per loop) without `--resolve-ambiguous`.
 
 - Definition: `α_ij^m = 1 − p_ij^m / c_j`, where `p_ij^m` is the fraction of j among the m-th-shell
   neighbours of i-type atoms and `c_j` the concentration of j in the selected region. For i ≠ j, α < 0
-  means i–j ordering and α > 0 avoidance (like-atom clustering); for i = j, α > 0 means like-atom
-  clustering.
+  means i–j ordering and α > 0 avoidance (like-atom clustering); for i = j, α < 0 means like-atom
+  clustering and α > 0 like atoms avoiding each other.
 - Shells: k-NN rank shells from the descriptor by default (FCC 12, 6, 24; BCC 8, 6, 12), or distance
   shells `--wc.shells r1,r2,…`.
 - **Selection and region aware:** surfaces and GBs excluded by default via the region class or

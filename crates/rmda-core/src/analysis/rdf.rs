@@ -165,7 +165,7 @@ impl Rdf {
     /// Bin `k` for a pair distance `r`, or `None` past `rmax`.
     ///
     /// `r` exactly on a bin edge goes in the *upper* bin (`floor`), which is what
-    /// both OVITO and LAMMPS do: the shell is `(r1, r2]`. The alternative
+    /// both OVITO and LAMMPS do: the shell is `[r1, r2)`. The alternative
     /// (`round`) moves every boundary case and is a silent ½-bin shift of the
     /// whole histogram.
     fn bin_of(&self, r: f64) -> Option<usize> {
@@ -217,9 +217,10 @@ impl Rdf {
             )));
         }
         let Some(cell) = cell else { return Ok(()) };
-        // `rmax` at or beyond half the smallest cell height cannot be measured:
-        // the minimum-image convention only considers one image per pair, so a
-        // real neighbour at that distance is folded onto a shorter one. The
+        // `rmax` beyond half the smallest cell height cannot be measured: the
+        // minimum-image convention only considers one image per pair, so a
+        // real neighbour past half a height is folded onto a shorter one
+        // (`rmax` itself is exclusive, so exactly half is allowed). The
         // histogram would still be produced, and would be wrong in a way that
         // looks like structure. This is the RDF analogue of refusing a non-orthogonal
         // cell, and unlike the shells it is a hard error because the caller asked
@@ -942,7 +943,7 @@ mod tests {
 
     #[test]
     fn a_pair_exactly_on_a_bin_edge_goes_in_the_upper_bin() {
-        // Both LAMMPS and OVITO use `(r1, r2]`. Reversing it shifts the whole
+        // Both LAMMPS and OVITO use `[r1, r2)`. Reversing it shifts the whole
         // histogram by one bin, which is invisible in a smooth `g(r)` and visible
         // in every peak position.
         let rdf = Rdf::new(2.0, 0.5);
