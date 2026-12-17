@@ -311,7 +311,7 @@ bonds).
 **Validation.** Adaptive matches OVITO's `CommonNeighborAnalysisModifier` exactly on all
 1,535,326 atoms of the reference fixtures, and results are bit-identical between 1
 and 4 threads. Interval, fixed, bond-based and identify-diamond agree with OVITO 3.15
-atom for atom on the four reference snapshots (Al, W, Zr, HEA) and on synthetic
+atom for atom on the four reference snapshots (Al, W, Zr and an alloy polycrystal) and on synthetic
 thermal FCC, BCC, HCP, icosahedral, cubic/hexagonal diamond (Si, Ge) and graphite
 crystals. Tests: `crates/rmda-core/tests/cna_golden.rs`, `crates/rmda-core/tests/cna_reference.rs`,
 `crates/rmda-core/tests/structure_variants_ovito.rs`.
@@ -493,7 +493,7 @@ the counts checkable against something else.
 Two design points that change the numbers:
 
 - **The reference is anchored at the box corner, not at absolute coordinate zero.**
-  Every LAMMPS `write_data` file has nonzero bounds (the HEA fixtures sit at
+  Every LAMMPS `write_data` file has nonzero bounds (the alloy fixtures sit at
   xlo = 2.3213), so anchoring at zero shifts the lattice by −xlo relative to the
   atoms — 2.32 Å on a 2.49 Å nearest-neighbour spacing, enough to wreck the
   assignment and report tens of thousands of vacancies in a *perfect* crystal.
@@ -621,7 +621,7 @@ template. It recovers known dilations, rotations and shears to ~1e-6.
 
 #### 2.7.1 What the measurements say — and why the gate is closed
 
-On the two 256,000-atom relaxed HEA fixtures (`crates/rmda-core/tests/roto_strain_hea.rs`,
+On the two 256,000-atom relaxed alloy fixtures (`crates/rmda-core/tests/roto_strain_hea.rs`,
 40,000 samples, seed 11):
 
 | fixture | rigid | strained | reduction | max \|T−I\| |
@@ -657,7 +657,7 @@ in ε. The window measures 7 thresholds over `[max(g, 0.01), +0.3]` and
 extrapolates `V^(1/3)` to `φ = 1`. Pure W, 1–89 vacancies, relaxed or not,
 0.03 and 0.06 Å of noise: within 10 % everywhere and within 4 % from 9 sites
 up; a perfect box with noise reads 0 (the quadratic: 115 and 405 Å³). On the
-relaxed HEA fixture with planted defects it reads 85 ± 14 Å³ against method
+relaxed alloy fixture with planted defects it reads 85 ± 14 Å³ against method
 A's 7 vacancies (76.7 Å³), and 0 on the defect-free one. It stays behind
 `--experimental` until it has been checked on a thermal MD frame (the gate's
 noise is uncorrelated Gaussian); one far-displaced atom anywhere (a dislocation
@@ -752,7 +752,7 @@ acceptable misorientations cannot bridge two real grains:
    atoms, non-crystalline ones included, then take the grain nearest to them
    along a path through unassigned atoms (shortest path over 12-nearest-neighbour
    bonds), which reproduces OVITO's orphan adoption on 99.4 % of the atoms of
-   the HEA polycrystal fixture. `--no-adopt` leaves them at `-1`. Grains are
+   the alloy polycrystal fixture. `--no-adopt` leaves them at `-1`. Grains are
    numbered by decreasing size, ties by lowest atom index.
 
 Every pass is deterministic for any thread count.
@@ -765,7 +765,7 @@ automatically at the knee of the dendrogram, and OVITO's orphan adoption. It
 ignores `--threshold`, `--core-angle` and `--min-bonds`, prints
 `segment_merge_threshold` (a log distance, OVITO's `auto_merge_threshold`), and
 by default runs PTM in OVITO's neighbour order (`--ptm-order voronoi`). On the
-HEA polycrystal it matches OVITO at an adjusted Rand index of 0.9999 (the
+alloy polycrystal it matches OVITO at an adjusted Rand index of 0.9999 (the
 default mode: 0.946). It is serial after PTM and the bonds, and takes about 3× the memory of the default
 mode (4.1 GB peak on the 5.8 M-atom film, against 1.2 GB). Use it when the
 result must agree with OVITO; the default merges on mean orientations, which
@@ -967,7 +967,7 @@ assigned locally, so only their rim atoms count.
 | single-crystal Fe, 300 K, 50 vacancies / 50 dumbbells | 50 / 50 exactly |
 | relaxed 4-grain Fe at 300 K with 100 vacancies | 96 found, 83 as interior (auto: 71 and 60), 3 interior not planted; the grain with a dislocation is counted |
 | bent free-standing W block (12°), 4 vacancies | 4; the global reference refuses the grain |
-| W thin film after 999 cascades, substrate / film, vs the global / patch reference | vacancies 2408 / 12 965 vs 2388 / 12 963; interstitials 2005 / 13 263 vs 2052 / 13 277 |
+| BCC thin film after cascade damage, substrate / film, vs the global / patch reference | vacancies 2408 / 12 965 vs 2388 / 12 963; interstitials 2005 / 13 263 vs 2052 / 13 277 |
 | 884 751-atom cut of a 128M-atom W frame, `--segment`, grain 0, vs global | 4283 V / 352 I vs 4286 / 382 |
 
 **Defect clusters.** Vacancies and interstitials of measured grains are grouped
@@ -1060,7 +1060,7 @@ A panic (101) is a bug; please report it with the input.
 ### 3.1 `rmda info` — what's in this file
 
 ```console
-$ rmda info hea-reference.data
+$ rmda info reference.data
 read 1 frame(s), 256000 atoms in frame 0
 frame 0: t=0 natoms=256000 ntypes=4 cell=orthorhombic pbc=[true, true, true] volume=2805449.442 Å^3
   lengths: 141.0374 141.0374 141.0374
@@ -1079,7 +1079,7 @@ mean_cn: 12
 total_pairs: 5184
 ```
 
-(mean coordination is exactly 12 on a perfect FCC block; a relaxed alloy reads higher at the same cutoff, e.g. 14.25 on the 256k HEA fixture.)
+(mean coordination is exactly 12 on a perfect FCC block; a relaxed alloy reads higher at the same cutoff, e.g. 14.25 on the 256k alloy fixture.)
 
 ### 3.3 `rmda structure` — CNA
 
@@ -1305,7 +1305,7 @@ columns. That file can be fed back to `rmda defects --grain-column Grain`, or to
 any other tool, so a segmentation is computed once and reused.
 
 What to tune: `--threshold` is the boundary criterion (the default mode has no
-automatic threshold, `--mode auto` has OVITO's; on the HEA polycrystal fixture OVITO picks about
+automatic threshold, `--mode auto` has OVITO's; on the alloy polycrystal fixture OVITO picks about
 13°, and `--min-bonds 1` with `--threshold` 8–13 agrees with OVITO's labels
 better than the defaults do — design.md, *Grain segmentation and tracking*).
 `--min-bonds` suppresses noise bridges through a handful of bonds. Use
@@ -1324,7 +1324,7 @@ structure `32` (dHCP) with an orientation in the HCP frame, so the crystal is
 one grain, counted against its own ABAC lattice (c/a free). The run length
 keeps a twin plane or a short alternating run in heavily faulted FCC from
 being called dHCP; on FCC, HCP, twinned and faulted stacks (up to 30 % of
-layers faulted) and on the HEA polycrystal fixture it relabels no atom. It is
+layers faulted) and on the alloy polycrystal fixture it relabels no atom. It is
 off by default all the same, because a long enough alternating run in a
 faulted FCC crystal *is* dHCP stacking, and would become a grain of its own.
 A dHCP crystal's stacking faults (FCC or HCP runs of up to six layers between
@@ -1337,7 +1337,7 @@ correctly (a merged faulted grain gives dozens of false interstitials).
 relabelled (`dhcp: N close-packed atoms in ABAC stacking`). In Python,
 `rmda.segment(f, dhcp=True)` and `rmda.defects(f, ..., dhcp=True)`. Cost: a frame
 without both FCC and HCP atoms (BCC, for instance) is skipped at once; on the
-42k-atom HEA polycrystal the pass takes 0.13 s, about 12 % of PTM and 3 % of
+42k-atom alloy polycrystal the pass takes 0.13 s, about 12 % of PTM and 3 % of
 a `defects --segment` run.
 
 ### 3.7 `rmda defects` — per-grain vacancies and interstitials
@@ -1571,12 +1571,12 @@ the defects you care about are not. On a boundary between different lattices the
 boundary class is large for the same reason, and should not be read as a count of
 boundary defects.
 
-**A refused grain.** The HEA polycrystal fixture is heavily distorted; none of its
+**A refused grain.** The alloy polycrystal fixture is heavily distorted; none of its
 grains can be described by one lattice, and `rmda defects` says so rather than
 reporting thousands of vacancies:
 
 ```console
-$ rmda defects hea-poly.data --segment 2>&1 | grep -E '^grain [0-9] \(|measured:'
+$ rmda defects poly.data --segment 2>&1 | grep -E '^grain [0-9] \(|measured:'
 defects_grains_measured: 0
 grain 0 (stable 0): fit_failed (invalid data: the lattice continues across the periodic boundary along x but closes 0.97 A off a lattice translation (self-contact across a fault, or a dislocation)) ref=global ...
 grain 1 (stable 1): fit_failed (... along x but closes 1.38 A off a lattice translation ...) ...
@@ -1802,7 +1802,7 @@ series: tables in res
 ```
 
 **Order and index.** Files are ordered by the *trailing integer in their name*
-(`frame-999.data` → 999, `cu.2.xyz` → 2), which becomes the `file_index`
+(`frame-120.data` → 120, `cu.2.xyz` → 2), which becomes the `file_index`
 column; the shell's glob order does not matter. Files with no number in the name
 (a baseline such as `reference.data`) come first, numbered −n … −1 in the order
 given. Two files with the same index are refused.
@@ -1956,7 +1956,7 @@ selected atoms (`cluster_atoms_selected` says how many).
 **`--table` is OVITO's cluster table.** One row per cluster id:
 
 ```console
-$ rmda cluster --cutoff 2.9 --select 'type == 1' --sort-by-size --table al.csv hea-poly.data
+$ rmda cluster --cutoff 2.9 --select 'type == 1' --sort-by-size --table al.csv poly.data
 $ head -2 al.csv
 cluster,size,mass,com_x,com_y,com_z,rg,g_xx,g_yy,g_zz,g_xy,g_xz,g_yz,percolates
 0,28,755.4830779999995,-6.1533633905522525,18.900383312210515,38.48338987098069,7.397002674995341,15.01133578691456,34.156044421253256,5.548268365720419,-15.668643506926113,4.034613053772484,-8.357305465254163,0
@@ -1970,7 +1970,7 @@ the input has masses (a per-atom `mass`/`Mass` column, else a data file's
 `Masses` section), unit weights otherwise (`cluster_mass_weighted` says which;
 OVITO also takes element masses from type names, rmda does not); the centre is not
 wrapped back into the box. Against OVITO 3.15 on periodic, open and selected
-frames, including the 42k- and 256k-atom HEA frames, ids agree up to relabelling,
+frames, including the 42k- and 256k-atom alloy frames, ids agree up to relabelling,
 sizes exactly, and centres, Rg and tensors to 1e-14 relative.
 
 **A cluster bonded to its own periodic image has no unwrapping**, in rmda or in
@@ -1981,7 +1981,7 @@ minimum-image vectors do not sum to zero) and reports it as `percolates = 1` and
 
 **Parallel, and identical at any thread count.** Bonds are generated in parallel
 and unioned serially in atom order, so labels, unwrapped coordinates and every
-float are bit-identical at `-t 1` and `-t 12`. On the 256k-atom HEA frame,
+float are bit-identical at `-t 1` and `-t 12`. On the 256k-atom alloy frame,
 `--cutoff 2.9` takes 1.2 s serial and 0.3 s on 12 threads, `--knear 4` 2.8 s and
 0.6 s (reading included).
 
@@ -2207,7 +2207,7 @@ different things on two files.
 `pⱼᵢ/cᵢ` divide bond counts by the same two populations, but a k-nearest bond is
 not symmetric — `j` can be among the 12 nearest of `i` without `i` being among the
 12 nearest of `j` — so on a thermal or relaxed frame the two counts differ (0.036
-on the 42k-atom HEA frame). `--only-selected` breaks the tie further, because
+on the 42k-atom alloy frame). `--only-selected` breaks the tie further, because
 there the central populations stop matching the concentration set. It is omitted
 entirely under `--only-same-type`, where there is no off-diagonal left to compare.
 
@@ -2238,7 +2238,7 @@ is no cutoff to choose and nothing for a shared narrower list to truncate.
 count.** Each atom's shell histogram is a row of `u16` (2 B per shell and type),
 the rows are filled in parallel, and the averages are summed over them in atom
 order, so every printed digit is the same at `-t 1` and `-t 12`. The k nearest
-are selected, not fully sorted, from the ~450 candidates. On the 256,000-atom HEA
+are selected, not fully sorted, from the ~450 candidates. On the 256,000-atom alloy
 frame, `--wc-shells 12,18` takes 5.4 s at 16 MB serial and 1.2 s on 12 threads
 (reading included); with `--per-particle`, 1.8 s and 156 MB (the output column
 itself is 66 MB).
@@ -2985,7 +2985,7 @@ lattice you may already have.
 memory budgets*):
 on the 5.76M-atom thin film, `rmda defects --region 'z <= 500' --region 'z > 500'`
 takes 49 s on 12 threads, PTM included, at a peak RSS of 1.06 GB (≈ 184 bytes
-per atom), and 178 s with `--reference local`; on the 42,432-atom HEA polycrystal
+per atom), and 178 s with `--reference local`; on the 42,432-atom alloy polycrystal
 `rmda segment` takes 1.5 s and `rmda defects --segment` 5.7 s. `--profile` breaks a
 run into `ptm`, `segment`, `defects.knn_build`, `defects.boundary`,
 `defects.grain` (with `.prefit`, `.walk`, `.census`), `defects.patch` and
@@ -3304,7 +3304,7 @@ Run one with, e.g., `cargo test --release -p rmda-core --test cna_scale -- --ign
 | `crates/rmda-cli/tests/defects_cmd.rs` | `rmda defects` end-to-end: regions, segmentation, patch vs global, series mode with resume and refusal, unnumbered baselines, stacking faults, gb atoms, 31 tests |
 | `crates/rmda-cli/tests/poly3.rs` | the three-lattice (FCC/BCC/HCP) polycrystal over three frames: `segment` grain counts and labels, exact interior V/I per grain, `grain_events.csv` (ignored: expensive) |
 | `crates/rmda-core/src/io/**` | readers and writers: binary dumps against LAMMPS `binary2txt`, data-file styles, type labels, velocities, column skipping, gzip streaming, the frame index, parallel vs serial parse bit-identity |
-| `crates/rmda-core/tests/ws_self_reference.rs` | 256k-atom HEA defect counts |
+| `crates/rmda-core/tests/ws_self_reference.rs` | 256k-atom alloy defect counts |
 | `crates/rmda-core/tests/void_b_benchmark.rs` | method B against exact void geometry |
 | `crates/rmda-core/tests/void_b_reference.rs` | method B on the reference fixtures |
 | `crates/rmda-core/tests/roto_strain_hea.rs` | the roto-strain gate of §2.7.1 on real relaxed alloys |
@@ -3334,7 +3334,7 @@ passes, so a checkout without the data stays green.
 | `data.relaxed-40-HEA-reference` | clean relaxed FCC alloy, 256,000 atoms, no defects |
 | `data.relaxed-40-HEA-lastframe` | the same alloy with planted point defects |
 | `data.final-lastframe-{Al,W,Zr}-2000` | elemental MD frames after 2000 cascades of 5 keV at 300 K |
-| `lastframe-HEA-poly.data` | HEA polycrystal, 42,432 atoms, 4 FCC grains, 39 % of atoms non-crystalline; the OVITO grain-segmentation parity fixture |
+| `lastframe-HEA-poly.data` | alloy polycrystal, 42,432 atoms, 4 FCC grains, 39 % of atoms non-crystalline; the OVITO grain-segmentation parity fixture |
 
 `RMDA_CASCADE_DIR` (no default; not shipped with the code), used by
 `cascade_frames_count_as_periodic_single_crystals`

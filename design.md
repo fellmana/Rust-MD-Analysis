@@ -13,8 +13,8 @@ surfaces, analysed as a time series over many files.
   **Open:** item.
 - **Measured evidence** (wall times, memory, OVITO agreement, validation counts) sits in the section it
   validates. Unless stated otherwise, measurements are on a 12-thread i5-1235U laptop against OVITO 3.15,
-  and "the thin film" is the 5,759,994-atom BCC W substrate + BCC HEA film (box 192 × 192 × 2660 Å,
-  792 MB per frame; `data.firstframe` is its frame before the cascades, `data.lastframe-999` its last).
+  and "the thin film" is a 5,759,994-atom BCC substrate + BCC alloy film (box 192 × 192 × 2660 Å,
+  792 MB per frame), measured on its frame before the cascades ("first frame") and its last.
   "The 128M frame" is a 128,000,000-atom, three-grain W polycrystal after cascades. These datasets, the
   cascade frames and the `reference_structures/` snapshots cited below are research data, not
   distributed with the code; the tests that use them skip without them (§25).
@@ -479,7 +479,7 @@ Randomised dumps (four position kinds, shuffled columns, three box kinds, severa
 extxyz files must give the same position bits, ids, types and cell. On a real file:
 `RMDA_EQUIV_FILE=<file> cargo test --release -p rmda-core --lib real_file -- --ignored`.
 
-**Measured** (thin film `data.lastframe-999`, `rmda info --profile`):
+**Measured** (thin film, last frame, `rmda info --profile`):
 
 | | wall | throughput | peak heap |
 |---|---|---|---|
@@ -639,7 +639,7 @@ are not written (a dump has no per-type table).
 ### 8.7 Series (multi-file input)
 
 - `rmda defects FILES...` (§20) orders files by the trailing integer of each name; files without one
-  (e.g. `data.firstframe`) come first as indices −n..−1. The file index is carried into every output
+  (e.g. `data.initial`) come first as indices −n..−1. The file index is carried into every output
   row. Multi-frame files are read one window per file.
 
 **Open:** `Series::from(glob | list | dir + regex)` with a capture-group index, explicit baseline files in
@@ -901,7 +901,7 @@ sweep for the 12- and 14-neighbour bond matrices, and a cheap reject in the top-
 
 **Validation of the variants** (OVITO 3.15.0, `tools/gen_structure_variants.py`,
 `tests/structure_variants_ovito.rs`): interval, fixed, bond-based and identify-diamond equal OVITO's
-labels on every atom of the four reference snapshots (Al 500 000, W 500 094, Zr 492 800, HEA 42 432;
+labels on every atom of the four reference snapshots (Al 500 000, W 500 094, Zr 492 800, alloy 42 432;
 fixed/bond at 3.5/3.9/3.9/3.1 Å) and of 39 synthetic fixtures (FCC/BCC/HCP σ = 0–0.20 Å, a Mackay
 icosahedron, Si/Ge cubic diamond σ = 0–0.20 Å with vacancies and a free surface, lonsdaleite, graphene,
 graphite): 195 of 195 comparisons at 100 %. The interval threshold fraction uses OVITO's
@@ -940,13 +940,13 @@ graphite): 195 of 195 comparisons at 100 %. The interval threshold fraction uses
 decreasing Voronoi face solid angle, ties by distance (stable sort). The templates read a prefix (12 for
 FCC/HCP/ICO, 14 for BCC), so OVITO matches the 12 largest Voronoi faces, not the 12 nearest.
 `Ptm::compute_ordered(.., NeighbourOrder::Voronoi)` (`--ptm-order voronoi`) does the same and agrees with
-OVITO **atom for atom** on all four reference snapshots: types 100.0000 % (Al, W, Zr, HEA; distance
+OVITO **atom for atom** on all four reference snapshots: types 100.0000 % (Al, W, Zr, alloy; distance
 order: 99.9928, 99.9952, 99.9302, 99.663 %) and every matched RMSD
 (`ptm_oracle::voronoi_order_matches_ovito_exactly`). `ptm/voronoi.rs` sums each face's solid angle as a
 fan from the first vertex; summing over consecutive vertex triples undercounts faces of five or more
 vertices. **Default:** `Ptm::compute` and every command use distance order (`rmda segment --mode auto`
 and `rmda defects --seg-mode auto` default to Voronoi), because the order changes every PTM-dependent
-count: thin film 999, `defects --segment --reference local`, V/I 14497/14106 with distance order,
+count: thin film, last frame, `defects --segment --reference local`, V/I 14497/14106 with distance order,
 14542/14107 with Voronoi order (one grain either way). Cost: one Voronoi cell per atom, `ptm.scan` 56 s
 against ~21 s on the film. Voronoi order is therefore opt-in.
 
@@ -1016,7 +1016,7 @@ against ~21 s on the film. Voronoi order is therefore opt-in.
   interatomic distance to 1.2·10⁻¹⁵ (relative) on eight fixtures (`tests/data/ptm_extras/`,
   `tools/gen_ptm_extras.py`: B2, L1₂, L1₀ with σ = 0.08–0.10 Å and 3–4 % antisite swaps, zincblende,
   wurtzite and h-BN with swaps, strained and rotated FCC and HCP; every template variant occurs); on
-  the four reference snapshots ordering equal on all atoms (HEA: 42 409 none, 16 L1₀, 1 L1₂ A, 6 L1₂ B;
+  the four reference snapshots ordering equal on all atoms (alloy: 42 409 none, 16 L1₀, 1 L1₂ A, 6 L1₂ B;
   pure metals pure or none), F to 1.6·10⁻¹⁴, interatomic distance to 7·10⁻¹⁵, rejected atoms
   included. `PtmAtom` stays 28 B, and the default `run_ordered` path builds no extra per-atom record.
 - **Correspondences measured against OVITO 3.15** (Voronoi order): equal on every atom of the eight
@@ -1052,7 +1052,7 @@ uses `>` for rejection, and a doc comment says "mean squared" where the code use
 `crates/rmda-core/tests/ptm_oracle.rs` (ignored; with `RMDA_REFERENCE_DIR`) compares against OVITO on four
 `reference_structures/` snapshots: per-atom structure (RMDA must not be worse), RMSD (10⁻⁹), orientation and
 interatomic distance. **Open:** perfect and thermal (σ up to 0.25 Å) FCC, BCC, HCP and diamond at random
-orientations, the HEA polycrystal, a thin film with vacuum and a nanoparticle, with orientations compared
+orientations, the alloy polycrystal, a thin film with vacuum and a nanoparticle, with orientations compared
 by `disorientation` < 10⁻⁴°.
 
 ---
@@ -1161,7 +1161,7 @@ scale to 10⁸ atoms, and it stays close to OVITO's semantics.
 5. **Minimum size and adoption.** Grains below `min_size` (default 100) dissolve. With `adopt` (default),
    each unassigned atom (including OTHER) takes the grain reached by the **shortest path through
    unassigned atoms** (multi-source Dijkstra over 12-NN bonds), reported as `segment_atoms_adopted`.
-   Starting from OVITO's own pre-adoption labels on the HEA fixture this matches OVITO's final labels on
+   Starting from OVITO's own pre-adoption labels on the alloy fixture this matches OVITO's final labels on
    99.4 % of atoms (majority vote: 97.9 %; layered nearest neighbour: 98.4 %).
 6. **Relabel** by decreasing size; the pair table comes from the final labels.
 
@@ -1228,7 +1228,7 @@ lattice constant and volume columns.
 threshold (OVITO's `GrainSegmentation.auto_merge_threshold`, a log distance, not an angle). Grains report
 `crystallites = 1`; `segment_crystallites` is the cluster count after the cut. Serial from step 2 on, as
 OVITO, except step 3's graph edges (parallel chunks); deterministic for any thread count. Memory: bonds 16 B and graph adjacency ~24 B per crystalline
-bond plus a list header per atom. **Measured** on thin film 999 (`defects --segment --seg-mode auto
+bond plus a list header per atom. **Measured** on thin film, last frame (`defects --segment --seg-mode auto
 --reference local`, loaded machine): node pair sampling 19.4 s, bonds + edges + adoption 8.4 s, PTM
 (Voronoi order) 56 s; 3:42 wall and 4.1 GB peak RSS against 2:27 and 1.2 GB for the default.
 
@@ -1259,11 +1259,11 @@ distance < grain radius) for re-numbered atom ids.
 | FCC with an intrinsic stacking fault; Σ3 twin | 1 grain; 2 grains at 60.0° |
 | `poly3` (§16.8), 3 frames | 8/8/8 grains, correct structures; 0 interior atoms (> 4 Å from a facet) outside their grain |
 | `poly3` vs OVITO GrainSegmentation (auto threshold 12.9–13.5°) | ARI vs construction: rmda 0.980–0.981, OVITO 0.976–0.978; rmda vs OVITO 0.991–0.992 |
-| thin film `data.lastframe-999` | one grain: the film is epitaxial (11 450 crystallites merge at 5°) |
+| thin film, last frame | one grain: the film is epitaxial (11 450 crystallites merge at 5°) |
 | thin film, `--mode auto` | 4 grains (1.81 M, 1.52 M, 1.46 M, 0.97 M atoms) 0.2–1.3° apart: the automatic threshold (ln d = 21.44) splits the epitaxial film along low-angle tilt; `defects --seg-mode auto --reference local` V/I 14 017 + 389 / 13 499 + 384 (interior + boundary). Not compared with OVITO (memory) |
 | 1 vs 6 threads | identical labels |
 
-**HEA polycrystal** (`reference_structures/lastframe-HEA-poly.data`, 42 432 atoms, 39 % non-crystalline):
+**Alloy polycrystal** (`reference_structures/lastframe-HEA-poly.data`, 42 432 atoms, 39 % non-crystalline):
 both codes find 4 FCC grains; OVITO's automatic threshold is 13.2°.
 
 | rmda settings | ARI, all atoms | ARI, OVITO-crystalline atoms |
@@ -1278,9 +1278,9 @@ both codes find 4 FCC grains; OVITO's automatic threshold is 13.2°.
 
 Targets (must): a single crystal at 1000 random orientations (incl. near zone boundaries), σ = 0.1 Å, FCC,
 BCC and HCP, is one grain; the 3-lattice polycrystal matches construction at ≥ 99 % of interior atoms
-(met); HEA parity ARI ≥ 0.98.
+(met); alloy-polycrystal parity ARI ≥ 0.98.
 
-**HEA parity met with `--mode auto`: ARI 0.99993** against OVITO 3.15 GrainSegmentationModifier at its
+**Alloy-polycrystal parity met with `--mode auto`: ARI 0.99993** against OVITO 3.15 GrainSegmentationModifier at its
 defaults (GraphClusteringAuto, orphan adoption, min size 100, stacking faults handled): 4 grains of
 15 276 / 9 534 / 9 358 / 8 264 atoms (OVITO 15 277 / 9 534 / 9 357 / 8 264), automatic threshold 13.17701
 (OVITO 13.17711), 17 050 orphans adopted (OVITO: 17 050 unassigned before adoption). Pinned by
@@ -1437,7 +1437,7 @@ property names: `ws_vacancies`, `ws_interstitials`, `ws_interstitial_sites`, `ws
 `ws_config_unmatched`, the atoms farther than the tolerance from their site, which are still in the
 census. Per atom: `ws_site`, `ws_displacement` (3 per atom), `ws_interstitial`, `ws_occupancy`, and the
 `--defects` files. `--cutoff` is accepted, validated and ignored with a warning; the two frames must share
-pbc flags. Tests: `tests/ws.rs`, `ws_self_reference.rs` (7 V / 7 I on the 256k HEA pair, 0/0 self).
+pbc flags. Tests: `tests/ws.rs`, `ws_self_reference.rs` (7 V / 7 I on the 256k alloy pair, 0/0 self).
 
 **(b) Global affine lattice per grain** (`defects/fit.rs`, `defects/lattice.rs`): a reference fitted to
 the frame itself, as in Nordlund & Averback and Mason (§31), one per grain. Sites
@@ -1596,7 +1596,7 @@ The local census counts it without a lattice for the grain:
    the far side's lattice puts sites between atoms. Empty sites within 0.6
    bonds merge, and they join under the §16.2 domain rule.
 3. **Regions.** Inside an interstitial loop the extra plane is perfect crystal
-   locally, and only the rim is off the lattice. On the 999-cascade thin film,
+   locally, and only the rim is off the lattice. On the thin film's last frame,
    1375 of the global reference's 2051 interstitials in one grain are in
    clusters of 10 or more, and steps 1–2 alone find 421. So clusters of at least
    20 bulk-coordinated off-lattice atoms (12 or more neighbours within 1.2
@@ -1721,7 +1721,7 @@ Alternatives measured and not used:
 - Resolving sets of overlapping regions in parallel and re-merging their unions
   in a second pass **changes the counts**: the second pass re-merges
   unions and, when the larger union fails, sends all their clusters to the
-  atom-by-atom count (thin film 999: regions 1426 → 723, V 14 482 → 13 615;
+  atom-by-atom count (thin film, last frame: regions 1426 → 723, V 14 482 → 13 615;
   128M: V +0.4 %, I +2.9 %).
 - Planning batches in parallel against a frozen state and committing in order,
   redoing any plan whose looked-up atoms changed owner: identical counts, no
@@ -1748,7 +1748,7 @@ counted locally, which cannot see planes stored across a periodic box. `auto` no
    commensurate with the box holding as many sites as atoms. Its candidate translations of the box
    vectors are those of bond walks round the box, **and** the box vectors' rounded lattice
    coordinates ±1 along the largest component (with no votes), ranked by atom balance, then strain
-   against the unstrained lattice, then votes. Before, only walk candidates were tried, and Ti-tabgap-2
+   against the unstrained lattice, then votes. Before, only walk candidates were tried, and the second Ti frame
    (70 cells along x, every walk reading 69 at 1.4 % strain) fell back; all 75 cascade frames now
    conserve. When the loops agree but their lattice does not hold the atoms, the box candidates are
    tried too. Per axis the 16 most voted walk translations are tried, and always every translation
@@ -1849,7 +1849,7 @@ at once, the labels continued from above and below the plane met on a folded sur
 crossing it three times holds a vacancy and an interstitial more than the loop. One atom at a time,
 the one whose labelled neighbours agree most (then disagree least, then fit best at f32 precision;
 ties by position, never file order), takes its site: each side's front grows through its half and
-they meet once, on the plane. On the Ti cascade frames this removed up to 14 % of the pairs (tabgap-2
+they meet once, on the plane. On the Ti cascade frames this removed up to 14 % of the pairs (one frame:
 2636 → 2279), nearly all an interstitial within 1.5 bonds of a vacancy (rounds: 356; ordered: 26).
 
 On a heavily damaged single crystal most atoms are ambiguous and this step sets the run's peak
@@ -2012,7 +2012,7 @@ for `tools/poly3_ovito.py`. With `rmda defects FILES... --segment --out DIR`:
 
 **Thin film** (`--region 'z <= 500' --region 'z > 500'`, auto reference):
 
-| | `data.firstframe` | `data.lastframe-999` |
+| | first frame | last frame |
 |---|---|---|
 | substrate (global) | 0 V / 0 I, rms 0.085 Å | 2388 V / 2052 I (1 V in the boundary class); shear `t_xz` = −0.081 |
 | film (patch, ~2250 patches) | 0 V / 0 I, rms 0.123 Å (global: 0.52 Å, gated) | 12 963 V / 13 277 I, rms 0.176 Å, phase agreement 0.971, face agreement 0.973 |
@@ -2025,9 +2025,9 @@ for `tools/poly3_ovito.py`. With `rmda defects FILES... --segment --out DIR`:
   same in both frames (0.10 Å), so the larger last-frame rms is inhomogeneous deformation, not temperature.
 - Forced patches on the substrate give phase agreement 0.61, consistent with dislocation loops (the
   largest clusters are substrate interstitial clusters of 99, 92 and 87); auto stays global there.
-- OVITO WS against `data.firstframe` is not a valid comparison for this pair: the ~2.5 % shear between the
+- OVITO WS against the first frame is not a valid comparison for this pair: the ~2.5 % shear between the
   frames is not a box deformation, so its affine mapping cannot remove it. `rmda defects
-  data.lastframe-999 --ws-reference data.firstframe` (identical cells, so no mapping applies) gives
+  last.data --ws-reference first.data` (identical cells, so no mapping applies) gives
   250 065 V / 250 059 I, residual 0: 34 s and 1.18 GB peak RSS on 12 threads, both frames read.
 - Vacancies concentrate at the y = 0 box face (194 within 0.5 Å of the y face, ~12 expected);
   they are genuine empty sites (no atom within 0.8 Å), a property of the input data, not of the census.
@@ -2134,7 +2134,7 @@ Gaussian σ per component).
   12–22 Å) is not a vacancy count: a collapsed loop's negative relaxation volume pulls the surrounding
   crystal in, so fewer atoms are missing from any sphere than the loop holds. The first frame gives
   no reference for these clusters: matched by atom id, the shell's atoms moved by a median 4 Å over
-  999 cascades, far from affine.
+  the cascades, far from affine.
 - *Patch: exact or refused.* Placement compares a patch only with its parent, so a loop wider than a
   patch can land its content on an unchecked face (§16.3c); the face gate catches it. Over vacancy
   loops of 59, 99 and 151 and the 99-atom interstitial loop, patch sizes 12–33 Å and 4 seeds each
@@ -2174,7 +2174,7 @@ and counted locally):
 The two rules agree to 0.2 % here. Peak memory is about 210–225 B/atom (27–29 GB). The in-order
 union merge (§16.3d) dominates `union`'s wall time; the serial stages dominate both at 80 threads.
 
-**HEA polycrystal** (§15.5): under the global and patch references no grain is measured. Grains 0
+**Alloy polycrystal** (§15.5): under the global and patch references no grain is measured. Grains 0
 and 2 are cut open at a self-seam (grain 0 along x and y, grain 2 along z); every grain fails the
 displacement gates (grain 2: rms 0.52 Å, off-lattice 7.3 %; grain 3: 0.49 Å, 6.9 %). This
 39 %-disordered sample is beyond a single affine lattice; the grains (50–80 Å) are too small for
@@ -2217,7 +2217,7 @@ conservation, and global and patch modes agreeing exactly on perfect and planted
 
 **Open:**
 
-- Dislocated grains (the HEA) need a reference that carries lattice discontinuities.
+- Dislocated grains (the alloy polycrystal) need a reference that carries lattice discontinuities.
 - Thermal false-positive statistics: 0 interior false positives over ~88k interior-atom-frames at
   σ = 0.07 Å is not enough for "≤ 1 per 10⁶".
 - Missing cases: crowdions, 4–64-site vacancy clusters, SIA loops; HCP Zr with fitted c/a; slabs with
@@ -2308,7 +2308,7 @@ and its loop errors include the generator's:
 | same, σ 0.045 | — | 0 / +5 / 0 |
 | 2M periodic block, σ 0.045 (no surface) | +22 FP (+7 with `--resolve-ambiguous`) | 0 / +6 / 0 (`partial`: −17 V) |
 | 2M free block bent 8°, σ 0.045: interstitial / vacancy loops / voids | refused | −17 / −36 / −254, 103 spurious V (below) |
-| thin film 999, substrate, plane balance (net V − I) | matches (median 0, 312 of 312 gaps) | within the ambiguity at 267 of 312 gaps (median +11) |
+| thin film, last frame, substrate, plane balance (net V − I) | matches (median 0, 312 of 312 gaps) | within the ambiguity at 267 of 312 gaps (median +11) |
 
 **How the local census handles crowded loops.** Found on the ground truth and checked on the
 references:
@@ -2404,18 +2404,18 @@ Mo, Ta, Ti, V, W, Zr; BCC, FCC, HCP; several potentials; ~500k atoms, each a per
 of whole cells that kept its atoms, so V − I is exactly 0). Before `auto` tried `periodic` (§16.3e), it
 counted 21 globally (V − I = 0, by
 construction) and 54 locally, where V − I is off by up to ~2500 (Σ|V − I| 64 073 against
-Σ V 101 252): BCC and FCC lacking interstitials (Fe-Zhou-1: 2333 V, 51 I), HCP Ti/Zr lacking
+Σ V 101 252): BCC and FCC lacking interstitials (the first Fe frame: 2333 V, 51 I), HCP Ti/Zr lacking
 vacancies. In coherent crystal the local census is right — 37 random 20 Å spheres of the Al and Fe
 frames, Wigner–Seitz on the exact local lattice (fixed by the crystalline atoms around, labelled by
 walking bonds): 438 V / 57 I against local's 434 / 55, Fe 388 / 0 against 387 / 0. The missing
-content is stored as whole planes: in Fe-Zhou-1, ~1200–1500 of global's 2255 interstitials lie within
+content is stored as whole planes: in the first Fe frame, ~1200–1500 of global's 2255 interstitials lie within
 a few Å of one plane spanning the box (181 × 112 Å), an extra plane between two dislocations that
 run across the box — interstitial loops grown and joined. Inside such a strip the crystal is
 locally perfect, so no local lattice sees it; only the crystal's one lattice does.
 
 `--reference periodic` counts a grain whose lattice is commensurate with the box on every axis
 against that lattice, with `--resolve-ambiguous`, past the displacement gates (the pair-fraction
-gate still applies): Fe-Zhou-1 2255 V / 2255 I, Al 3220 / 3220, Ti-tabgap-1 2454 / 2454. Its
+gate still applies): the first Fe frame 2255 V / 2255 I, Al 3220 / 3220, the first Ti frame 2454 / 2454. Its
 vacancies were within 10 % of local's in 63 of the 74 frames it then counted; HCP Ti/Zr are the
 exceptions (+36 to +268 %), the collapsed planes local misses. Other grains are counted as `auto`
 counts them.
@@ -2423,11 +2423,11 @@ counts them.
 A box-spanning dislocation makes the loops the walk closes round the box disagree by its Burgers
 vector, and in six frames by a whole plane: snapping to the translation most loops give builds a
 lattice one plane larger or smaller than the crystal, and V − I comes out exactly one plane
-(Cu-tabgap-3 +5000 = 2·50², Fe-Zhou-2 +3969 = 63², Ti/Zr −6160 or −7040). So for a grain that is
+(the Cu frame +5000 = 2·50², the second Fe frame +3969 = 63², Ti/Zr −6160 or −7040). So for a grain that is
 the whole periodic box, the candidates are chosen so that the lattice holds as many sites as there
 are atoms (|det N| · basis = atoms; ties to the most loops): the crystal the atoms were cut from.
-Five of the six frames then count V = I (Cu-tabgap-3 2155 / 2155 against local's 2152 V). In
-Ti-tabgap-2 every x loop gives 69 cells where the atoms fill 70, and no walk candidate conserves
+Five of the six frames then count V = I (the Cu frame 2155 / 2155 against local's 2152 V). In
+the second Ti frame every x loop gives 69 cells where the atoms fill 70, and no walk candidate conserves
 them; `periodic` refused it ("no lattice through it has as many sites as atoms") until the box
 candidates of §16.3e, with which it conserves too. All 75 frames were then 74 periodic with V − I = 0
 and one fallback, 6.2 s a frame; now all 75 are periodic. `auto` tries `periodic` first for a grain
@@ -2438,7 +2438,7 @@ and a local lattice cannot. For a polycrystal (the 128M frame) no grain is comme
 the local census's V ≫ I there may hold the same blind spot, which needs Burgers-vector analysis of
 the dislocations bounding such planes to count.
 
-**Stacking-fault tetrahedra.** The Al reference frame (the cascade set's Al-tabgap-1) holds 28
+**Stacking-fault tetrahedra.** The Al reference frame (from the cascade set) holds 28
 clusters of ≥ 12 HCP-coordinated atoms: 14 planar (faults, Frank loops), 6 compact (stacking-fault
 tetrahedra) and 8 between. `net_content.py` gives an exact count that does not walk through the
 faults. On the Al frame (30 Å shells, 20 of 30 usable, the rest crossed by dislocations): local
@@ -2661,7 +2661,7 @@ large a/2<111> loops (13–41 per loop) without `--resolve-ambiguous`.
   4a box around it at 2M samples the six one-site cells read +1.0, −3.3, 0.0, −3.7, +5.3 and
   −7.8 % (the relaxed vacancy is genuinely smaller: the 0 K quadratic agrees at −3.3 %), and the
   9-site ones −2.8 to +3.9 %. **Every cluster from 1 to 89 sites is within 10 % at 0.03 and
-  0.06 Å.** On the real relaxed 256k-atom HEA (chemical-disorder displacements, g = 0.165 and
+  0.06 Å.** On the real relaxed 256k-atom alloy (chemical-disorder displacements, g = 0.165 and
   0.207): the defect-free frame reads 0.0 Å³ (raw 53,753, quadratic 84,377), and the frame with
   planted defects 85 ± 14 Å³ at 4M samples, against method A's 7 vacancies = 76.7 Å³.
   `tests/void.rs` pins the 15- and 89-site files at 0, 0.03 and 0.06 Å within 10 % and the perfect
@@ -2671,7 +2671,7 @@ large a/2<111> loops (13–41 per loop) without `--resolve-ambiguous`.
 - **Decision:** method B stays behind `--experimental`; `--thermal-window` is opt-in inside it and
   is the only method-B route that passes the gate with thermal displacements. Before it can be
   the default: (1) the gate's noise is independent Gaussian per atom, not correlated phonons, and
-  no thermal MD frame of W with a known void has been tested — the HEA agreement with
+  no thermal MD frame of W with a known void has been tested — the alloy agreement with
   method A is the only real-data check; (2) `g` is an extreme statistic, so one far-displaced atom
   (a dislocation core, a boundary, an interstitial) starts the window late for the whole region —
   correct but costly in precision, and refused past 0.6; a per-region gap is the obvious extension;
@@ -2707,7 +2707,7 @@ digit (and per-chunk f64 sums would make it depend on the chunking). Per-atom α
 (`select_nth_unstable` on a strict total key: d², j, then the full image shift) rather than sorting all
 ~450 candidates; the key reproduces a stable sort exactly, which a unit test checks bit for bit,
 including tiny cells with image ties. `rmda wc` stdout and `--per-particle` files are byte-identical at
-1, 4 and 12 threads. On the 256k-atom HEA frame (shells 0,12,18): 5.4 s / 16 MB serial, 1.2 s on
+1, 4 and 12 threads. On the 256k-atom alloy frame (shells 0,12,18): 5.4 s / 16 MB serial, 1.2 s on
 12 threads; `--per-particle` 1.8 s / 156 MB (66 MB of that is the output column). 42k-atom frame:
 0.97 s / 3.2 MB serial, 0.16 s on 12 threads. The search goes through `CellList::neighbor_entries`,
 whose minimum image rounds only periodic axes; the only cell-wide quantity is the density estimate that
@@ -2773,14 +2773,14 @@ rounding for a cluster that does not wrap onto itself. One that does (a loop who
 do not sum to zero) is flagged `percolates` / `cluster_percolating`, which OVITO does not do. Bonds are
 generated in parallel in 2048-atom tasks, batched (2 tasks per thread, a few MB of buffered bonds), and
 unioned serially in atom order: the union-find, labels and float offsets are those of the serial loop at
-any thread count (unit test, 1 vs 4 threads, bit for bit, both modes). 256k HEA: `--cutoff 2.9` 1.17 s
+any thread count (unit test, 1 vs 4 threads, bit for bit, both modes). 256k alloy: `--cutoff 2.9` 1.17 s
 serial, 0.31 s on 12 threads; `--knear 4` 0.56 s on 12 threads.
 
 Validation against OVITO 3.15 (`ClusterAnalysisModifier`, compute_com, compute_gyration): a synthetic
 536-atom frame of blobs crossing the periodic faces (periodic with per-type masses, open, `only_selected`;
 pinned without OVITO by `tests/data/cluster_ovito_expected.txt` from `tools/cluster_ovito_expected.py`,
-ids identical, COM/Rg/G to 1e-9 asserted), and end to end through data files: the 42k HEA frame with
-`type == 1` (3880 clusters) and `z < 30`, the 256k HEA frame with `type == 2` (3091 clusters) — sizes
+ids identical, COM/Rg/G to 1e-9 asserted), and end to end through data files: the 42k alloy frame with
+`type == 1` (3880 clusters) and `z < 30`, the 256k alloy frame with `type == 2` (3091 clusters) — sizes
 exact, COM, Rg and tensor within 2e-14 relative, except the one 57,853-atom cluster of the 256k case,
 which percolates and is flagged.
 
@@ -2861,7 +2861,7 @@ today runs one command per config (§20).
   refused unless `--overwrite`. A tracked run replays the last finished frame to restore tracking.
 
 **Measured:** thin film, two frames: 69–70 s per frame with tables and clusters. Frame −1
-(`data.firstframe`): 0 V, 0 I, 0 clusters. Frame 999: 15 349 V, 15 328 I, 21 990 clusters, largest 100.
+(first frame): 0 V, 0 I, 0 clusters. Last frame: 15 349 V, 15 328 I, 21 990 clusters, largest 100.
 
 **Target (generalising the above to every pipeline):**
 
@@ -3156,7 +3156,7 @@ single-grain worst case.
    `.lmp` and component-major xyz.
 4. **OVITO oracles:** CNA (adaptive, exact on all reference atoms), PTM (§14.3), and the `poly3` grain and
    WS cross-check (`tools/poly3_ovito.py`). Target: CNA all modes, PTM orientations, WS explicit, cluster,
-   RDF and grains (ARI) on thermal single crystals at random orientations, the HEA polycrystal, a thin film
+   RDF and grains (ARI) on thermal single crystals at random orientations, the alloy polycrystal, a thin film
    and a nanoparticle, from a `tools/gen_ovito_oracles.py`.
 5. **Synthetic suites:** defects (§16.8) and grains (§15.5).
 6. **Invariants** for every analysis on a mixed fixture: thread-count determinism (1, 3, 8 threads,
@@ -3314,7 +3314,7 @@ dHCP every atom is locally FCC or HCP), so dHCP is derived from the PTM labels:
   under global and local; free clusters at three random orientations, one grain each, V = 4. PTM labels
   equal OVITO's on every atom of the thermal block, and every OVITO FCC/HCP atom is dHCP. No atom is
   relabelled in FCC, HCP, an FCC twin, an intrinsic fault, FCC with 10 % and 30 % of layers faulted, or
-  the HEA polycrystal fixture.
+  the alloy polycrystal fixture.
 - *Stacking faults of dHCP* (`rmda segment --dhcp --dhcp-merge-faults`, Python `dhcp_merge_faults=True`;
   opt-in, segmentation only). Without it a single fault splits a dHCP crystal into 3–5 grains, even the
   dHCP itself in two. `stacking::dhcp_faults` finds FCC/HCP atoms in a run of at most `MAX_FAULT_LAYERS` = 6 non-dHCP
