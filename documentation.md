@@ -89,15 +89,15 @@ Commands:
   census            Compute the neighbour census (per-atom coordination + histogram)
   cluster           Cluster analysis: connected components under a distance criterion
   rdf               Radial distribution function (g(r), coordination number, partials)
-  wc                Warren-Cowley short-range-order parameters (design §17)
+  wc                Warren-Cowley short-range-order parameters (design §18.1)
   structure         Common-neighbour analysis (per-atom structure type + histogram)
   ptm               Polyhedral template matching (per-atom structure type + RMSD cutoff)
-  grain-boundaries  Mark the atoms sitting on a grain boundary (design §19 step 4)
+  grain-boundaries  Mark the atoms sitting on a grain boundary
   defects           Per-grain Wigner-Seitz defect census (design §16)
   segment           Grain segmentation (design §15) ...
   ws                Wigner-Seitz defect analysis
-  void              Void census (design 17)
-  analyze           Multi-analysis pipeline over the frame window (design 21, 25.2 subset)
+  void              Void census (design §17)
+  analyze           Multi-analysis pipeline over the frame window (design §21)
   convert           Convert the input to extended XYZ, a LAMMPS text or binary dump, or a LAMMPS data file ...
   help              Print this message or the help of the given subcommand(s)
 ```
@@ -260,8 +260,8 @@ Cartesian stencil would miss neighbours in a rotated cell, because the query box
 be wider than the true shell by a factor set by the cell's aspect ratio — it fails
 by *silently under-reporting*, which is the worst way to fail.
 
-Tests: `crates/rmda-core/src/cell.rs` (18 tests),
-`crates/rmda-core/src/neighbor/cell_list.rs` (12 tests, including a rotated FCC
+Tests: `crates/rmda-core/src/cell.rs` (21 tests),
+`crates/rmda-core/src/neighbor/cell_list.rs` (13 tests, including a rotated FCC
 block that must yield exactly 12 first-shell neighbours per site).
 
 ### 2.2 Neighbour census — `analysis/neighbor_census.rs`
@@ -430,12 +430,15 @@ Discovery order depends on the cell list's bin layout and so on the frame's
 origin; size order renumbers a grain when an unrelated grain grows. Both produce
 output that looks stable and is not.
 
-**Cleanup** has the two forms OVITO distinguishes:
+**Cleanup** has the two forms OVITO distinguishes, then an adoption pass. The
+library's `Grains` fields are named here; `rmda grain-boundaries` (and Python's
+`grain_boundaries`) fixes them as noted, and exposes only `--min-grain-size`
+and `--no-adopt-orphans`:
 
-- *Reject.* A cluster below `--min-size` atoms (default 1) is discarded: its
+- *Reject.* A cluster below `min_size` atoms (1 in `rmda grain-boundaries`) is discarded: its
   atoms become `-1` and stay there (`grain_rejected_atoms`). This is the "not a
   grain and not to be counted" knob.
-- *Dissolve.* A cluster of at least `--min-size` but below `--min-grain-size`
+- *Dissolve.* A cluster of at least `min_size` but below `--min-grain-size`
   atoms (default 100, OVITO's `min_grain_size`) is a dislocation core, a patch
   of disordered boundary or the shell around a vacancy rather than a grain. Its
   atoms (`grain_dissolved_atoms`) are handed to the neighbouring grains.
@@ -447,14 +450,15 @@ output that looks stable and is not.
   are handed on either way, as OVITO's `min_grain_size` does.
 
 Survivors are renumbered contiguously. Atoms that were never candidates —
-`OTHER` type without `--include-other` — are counted in `grain_other_atoms`,
+`OTHER` type without `include_other` (off in `rmda grain-boundaries`) — are counted in `grain_other_atoms`,
 separately from rejected ones, because the two have different causes and a
 downstream grain-local measurement needs to tell them apart.
 
-**Merging.** `--merge-threshold DEG` adds a pass one level up, on the *grain*
+**Merging.** `merge_threshold` adds a pass one level up, on the *grain*
 graph: each pair of grains is joined by an edge weighted by the **minimum**
 disorientation over every bond between them, and grains are unioned while that
-weight is at or below the threshold. Off by default.
+weight is at or below the threshold. `None` in the library; `rmda
+grain-boundaries` merges at 10°, as it bonds at 10°.
 
 The minimum is what makes it work. A boundary that is clean everywhere except
 one noisy bond pair is a real boundary that measurement split; its *mean*
@@ -501,7 +505,7 @@ Two design points that change the numbers:
 
 | Mode | Assumes | When to use |
 |---|---|---|
-| *(default)* `--lattice fcc --nn-distance 2.49` | the lattice tiles the box exactly | you know the lattice and the box fits it |
+| *(default)* `--lattice fcc --nn-distance D` (default 2.86 Å) | the lattice tiles the box exactly | you know the lattice and the box fits it |
 | `--reference FILE` | nothing about commensurability | you have a reference configuration; survives cell strain and a defect count |
 | `--self` | only that the structure is periodic | no reference exists; fits scale and orientation from the atoms |
 
@@ -518,8 +522,8 @@ find a grain turned away from the box axes; pass `--orientation w x y z` (a PTM
 quaternion) when that is possible.
 
 **Void counting on the `ws` lattice.** `rmda void` (§2.6b, §3.14) is the void
-command, on the per-grain census of `rmda defects`; `rmda ws --void-min-sites N`
-is the same idea on `ws`'s single lattice. It groups empty sites into craters
+command, on the per-grain census of `rmda defects`; `rmda ws --self --void-min-sites N`
+is the same idea on `ws`'s single fitted lattice (only with `--self`). It groups empty sites into craters
 by a **distance criterion** — two empty sites are one void when their lattice points
 are within a bond of each other, not when their cell indices are neighbours, which
 would join sites a whole lattice constant apart. `N = 1` counts every empty site,
@@ -734,16 +738,18 @@ acceptable misorientations cannot bridge two real grains:
 2. **Crystallite graph.** Bonds between different crystallites are counted per
    pair, and every crystallite gets a symmetry-aligned mean orientation.
 3. **Merge.** Pairs are merged in order of the disorientation between their
-   *current mean* orientations, while it is below `--threshold` (default 5°)
+   *current mean* orientations, while it is below `--threshold` (default 5°;
+   under `rmda defects`, `--seg-threshold`, default 2°)
    and the pair shares at least `--min-bonds` bonds (default 4). Comparing means
    rather than following atom-to-atom chains is what stops bridging. With
-   `--stacking-faults merge` (the default, as in OVITO), FCC and HCP
+   `--stacking-faults merge` (`--seg-stacking-faults` under `rmda defects`; the default, as in OVITO), FCC and HCP
    crystallites are compared through the close-packed frame map, so the HCP
    layers of a stacking fault or twin plane join the FCC grain around them
    while the two twins (60° apart) stay separate grains; a merged cluster keeps
    the structure of its larger part. `separate` never lets FCC and HCP share a
    grain.
-4. **Cleanup.** Grains below `--min-size` (default 100) dissolve. Unassigned
+4. **Cleanup.** Grains below `--min-size` (`--seg-min-size` under `rmda
+   defects`; default 100) dissolve. Unassigned
    atoms, non-crystalline ones included, then take the grain nearest to them
    along a path through unassigned atoms (shortest path over 12-nearest-neighbour
    bonds), which reproduces OVITO's orphan adoption on 99.4 % of the atoms of
@@ -761,7 +767,7 @@ ignores `--threshold`, `--core-angle` and `--min-bonds`, prints
 `segment_merge_threshold` (a log distance, OVITO's `auto_merge_threshold`), and
 by default runs PTM in OVITO's neighbour order (`--ptm-order voronoi`). On the
 HEA polycrystal it matches OVITO at an adjusted Rand index of 0.9999 (the
-default mode: 0.946). It is serial and takes about 3× the memory of the default
+default mode: 0.946). It is serial after PTM and the bonds, and takes about 3× the memory of the default
 mode (4.1 GB peak on the 5.8 M-atom film, against 1.2 GB). Use it when the
 result must agree with OVITO; the default merges on mean orientations, which
 stops gradual chains from bridging boundaries.
@@ -1222,7 +1228,7 @@ boundary usually means the boundary was never resolved into grains in the first 
 | `--w-db` | exclusion half-width in Å; default 4 |
 | `--unassigned-is-boundary` | put the unassigned atoms in the class too |
 | `--min-grain-size <n>` | crystallites below this many atoms dissolve into their neighbours (OVITO's `min_grain_size`); default 100 |
-| `--no-adopt-orphans` | leave the atoms of dissolved crystallites unassigned instead of giving them to the nearest grain |
+| `--no-adopt-orphans` | leave the atoms PTM cannot classify (`OTHER`) at `-1` instead of giving them to the nearest grain; atoms of dissolved crystallites are adopted regardless |
 | `--grain-table FILE` | write the per-grain table, with a `boundary_atoms` column |
 
 `-o` writes the per-atom `Grain` and `GrainBoundary` (1 on the seam) columns
@@ -1264,6 +1270,7 @@ by orphan adoption, so on a real polycrystal it is mostly the boundary layer.
 | `--threshold <deg>` | crystallites whose *mean* orientations differ by less than this merge; default 5 |
 | `--core-angle <deg>` | bonds below this disorientation form crystallites; default 2 (a crystallite that spans more than half `--threshold` is probed with smaller angles and cut at the pieces they find) |
 | `--min-bonds <n>` | crystallites merge only when they share at least this many bonds; default 4 |
+| `--regrow flood\|orientation` | how a crystallite the split step cuts is grown back from its pieces: breadth first (`flood`, default) or by orientation, which puts a low-angle boundary where the lattice turns (`orientation`, slower; the default of `rmda defects --seg-regrow`) (§2.8) |
 | `--min-size <n>` | grains below this many atoms dissolve into their neighbours; default 100 |
 | `--stacking-faults merge\|separate` | HCP fault and twin planes join the FCC grain around them (`merge`, default, as OVITO), or FCC and HCP never share a grain (`separate`) |
 | `--no-adopt` | leave unassigned atoms at `-1` instead of adopting them |
@@ -1477,7 +1484,7 @@ one row per grain) carry the same fields:
 |---|---|
 | `timestep`, `grain`, `stable_grain` | frame timestep; grain label in this frame; id tracked across a series (equal to `grain` outside one) |
 | `status` | `measured`, `too_small`, `not_crystalline`, `fit_failed` or a `gate_*` name — see §2.9 for each |
-| `reference`, `n_patches`, `n_patches_fitted`, `phase_agreement` | `global`, `periodic`, `bent` (a lattice bent to the grain's fitted deformation, §3.8), `patch` or `local`; patch count (fitted rather than inherited from a neighbour); the lowest patch-to-patch agreement (1 for global). Empty for `local` |
+| `reference`, `n_patches`, `n_patches_fitted`, `phase_agreement` | `global`, `periodic`, `bent` (a lattice bent to the grain's fitted deformation, §2.9), `patch` or `local`; patch count (fitted rather than inherited from a neighbour); the lowest patch-to-patch agreement (1 for global). Empty for `local` |
 | `n_atoms`, `n_crystalline`, `structure` | grain atoms; atoms of its majority structure; that structure's PTM code (1 FCC, 2 HCP, 3 BCC; 0 if none was fitted) |
 | `bond` | fitted first-neighbour distance, Å |
 | `pair_fraction`, `pair_rms` | fraction of neighbour pairs the fitted lattice matches, and their RMS residual |
@@ -1511,7 +1518,7 @@ header carries the input cell as nine `Lattice=` numbers plus `Origin=`, `pbc=`
 and `Timestep=`, and vacancy positions are wrapped into it, so the files overlay
 the input frame in OVITO. Of the atoms crowding a site, the one closest to the
 site is the regular atom and the others are the interstitials, so
-`interstitials.xyz` has one row per interstitial (unlike `rmda ws`, §3.12).
+`interstitials.xyz` has one row per interstitial (unlike `rmda ws`'s, §3.12).
 
 **Checking the vacancies against PTM** (`--non-lattice-atoms`): also writes
 `non_lattice.xyz`, every atom whose PTM structure is not its grain's lattice (PTM
@@ -1598,7 +1605,7 @@ layers become three grains and are each counted.
 | `--reference auto\|global\|patch\|local\|periodic` | reference per grain (§2.9); default `auto`, which picks `periodic` for a single crystal filling a periodic box, the local census for a grain a planar fault cuts, and otherwise global, bent, patch or local by the grain's lattice drift (column `lattice_drift`). `periodic`: for a periodic single crystal whose lattice is commensurate with the box (a cascade simulation that kept its sites), Wigner–Seitz against that one lattice with ambiguous atoms resolved, past the displacement gates — the only reference that counts defects stored as whole atomic planes added or removed (interstitial loops grown into strips across the box, collapsed vacancy loops); V − I is then exactly the sites the box gained or lost (0 when no atom left). Where a dislocation spans the box, the lattice is the one that holds the box's atoms. Grains not commensurate with the box, or whose atoms no lattice through the box holds, are counted as `auto` would, with a note on stderr. Under `auto`/`local`, a periodic single grain counted locally whose V − I is far from zero gets a warning pointing here |
 | `--patch-size <Å>` | patch edge; default 12 first-neighbour distances |
 | `--local-merge union\|partial` | local census: count an overlapping cluster with its union first (`union`, default, most accurate) or as a partial region at once (`partial`, faster; above) |
-| `--resolve-ambiguous` | global and patch references: an atom more than 0.3 bonds from its nearest site takes the site its neighbours point to, as the local census does. Off by default: every atom goes to its nearest site (Wigner–Seitz, as OVITO counts it), which reports spurious Frenkel pairs inside large dislocation loops where the crystal sits nearly b/2 off the lattice (13–41 per a/2<111> loop of W, 30 in an HCP test block); on, those are gone (design §16.8a). Python `resolve_ambiguous=True`, `rmda run` `resolve_ambiguous = true` |
+| `--resolve-ambiguous` | global and patch references: an atom more than 0.3 bonds from its nearest site takes the site its neighbours point to, as the local census does. Always on under `auto` and `periodic`; for `--reference global` or `patch` off by default: every atom goes to its nearest site (Wigner–Seitz, as OVITO counts it), which reports spurious Frenkel pairs inside large dislocation loops where the crystal sits nearly b/2 off the lattice (13–41 per a/2<111> loop of W, 30 in an HCP test block); on, those are gone (design §16.8a). Python `resolve_ambiguous=True`, `rmda run` `resolve_ambiguous = true` |
 | `--ws-reference <file>` | explicit-reference Wigner–Seitz: the sites are this frame's atoms, not a fitted lattice (below); conflicts with `--reference` and `--patch-size` |
 | `--ws-affine off\|to-reference\|to-current` | with `--ws-reference`: affine mapping between the reference and current cells; default `off` |
 | `--antisites` | also count antisites in multi-species crystals (below); adds columns at the end of the tables, `antisites.csv` (series) and `antisites.xyz` |
@@ -1676,8 +1683,8 @@ dumbbells, 0.1 Å thermal noise, in a box strained 3.5 % with a 3 % xz shear.)
   atoms on sites in no grain are not counted. There is no fit, so there are no
   gates: every grain is `measured`, `--min-atoms` does not apply, and the
   fit columns (`pair_fraction`, `t_*`, …) are NaN. A series needs no grain
-  tracking (stable ids are the reference's grains, `grain_events.csv` stays
-  empty).
+  tracking (stable ids are the reference's grains; no `grain_events.csv` is
+  written).
 - The reference is read, PTM-analysed (for each grain's structure and bond,
   which set the cluster cutoff) and indexed once per run, also for a series; the
   current frames need no PTM unless `--non-lattice-atoms` is given.
@@ -2057,8 +2064,8 @@ is refused when no atom is that deep.
 **`--rmax` is required.** A default would put a number nobody chose into the
 output, and every peak position would depend on it.
 
-**The `# r=` line carries the bin edges.** Each histogram has `bins + 1` values
-below it. Without the abscissa a histogram is a list of numbers and the consumer
+**The `# r=` line carries the bin edges.** It has `bins + 1` values; each
+histogram below it has `bins`. Without the abscissa a histogram is a list of numbers and the consumer
 has to know `dr` to use it; with it, the last edge is exactly the `--rmax` you
 typed, so a range that is not a multiple of `--dr` still integrates over the
 range the pairs were counted in.
@@ -2152,7 +2159,7 @@ corners and eight face centres. With `c_1 = 1/4` and `c_2 = 3/4` that gives
 `α₁₁ = 1`, `α₁₂ = α₂₁ = −1/3`, `α₂₂ = 1/9`. The `6.8e-14` in `wc_asymmetry_max` is
 not a calculation artefact: this fixture's coordinates are written to six decimals,
 so the lattice is slightly strained and the two directions disagree in the
-seventeenth digit. On an exactly symmetric input the number is 0.
+fourteenth digit. On an exactly symmetric input the number is 0.
 
 | Flag | Meaning |
 |---|---|
@@ -2170,7 +2177,7 @@ with themselves than a random alloy would be, because they see themselves 8 time
 out of 12 against a global 9 out of 12.
 
 **The scalar names carry type *ids*, so the ids are on stderr.** `wc_m1_7_2` is
-species 7 around species 2; without the `wc: ... types=` line that is not
+species 2 around species 7; without the `wc: ... types=` line that is not
 interpretable. Sparse ids are compact rather than padded: a frame whose types are
 `{1, 7}` gets a 2×2 matrix, matching the reference's `np.unique`.
 
@@ -2462,9 +2469,9 @@ space-separated series, with `rdf_*` arrays below their `# r=` bin-edge line.
 - `PREFIX.<frame>.xyz` — the frame with the per-atom properties attached
   (`--ptm` and `--cluster` produce them; `--wc` and `--rdf` are
   frame-level and have nothing to attach), naming the columns it wrote;
-- `PREFIX.rdf.<frame>.dat` — the g(r) table, when `--rdf` ran;
+- `PREFIX.rdf.<frame>.dat` — the g(r) table, when `--rdf` ran.
 
-`<frame>` being the index within the window. The directory part of the prefix
+`<frame>` is the index within the window. The directory part of the prefix
 must already exist. A run whose analyses would produce neither is refused rather
 than writing nothing:
 
@@ -2509,7 +2516,7 @@ void,sites,volume,radius,x,y,z,grain,multi_grain,class
 | `--sites FILE` | the void vacancy sites as extxyz (species `VAC`, `void_id`, `grain`, `class`) |
 | `--site-reference auto\|global\|patch\|local\|periodic` | the reference, as `rmda defects --reference` |
 | `--patch-size`, `--ws-reference FILE`, `--ws-affine` | as in `rmda defects` |
-| `--grain-region EXPR` (repeatable), `--grain-column NAME`, `--segment` | grains, as `rmda defects --region`, `--grain-column`, `--segment` (default settings) |
+| `--grain-region EXPR` (repeatable), `--grain-column NAME`, `--segment` | grains, as `rmda defects --region`, `--grain-column`, `--segment` (with its default settings: 2° merge threshold, orientation regrowth) |
 | `--boundary-width`, `--min-atoms`, `--rmsd-cutoff`, `--dhcp` | as in `rmda defects` |
 | `--out DIR` | time series over every FILE (see below); `--overwrite` discards existing tables |
 | `--shard I/N`, `--sites-xyz` | with `--out`: run shard I of N, as `rmda defects --shard` (§3.18); write each frame's void sites to `sites/<index>.xyz` |
@@ -3015,8 +3022,8 @@ build a wheel to copy elsewhere:
 ```console
 $ pip install maturin
 $ maturin build --release
-📦 Built wheel for abi3 Python ≥ 3.9 to target/wheels/rmda-0.1.0-cp39-abi3-manylinux_2_34_x86_64.whl
-$ pip install target/wheels/rmda-0.1.0-cp39-abi3-*.whl
+📦 Built wheel for abi3 Python ≥ 3.9 to target/wheels/rmda-0.1.1-cp39-abi3-manylinux_2_34_x86_64.whl
+$ pip install target/wheels/rmda-0.1.1-cp39-abi3-*.whl
 ```
 
 The wheel uses CPython's stable ABI (the root `pyproject.toml` turns on the
@@ -3152,7 +3159,7 @@ pipeline.compute().attributes["defects_vacancies"]
 
 **Modifiers.** `rmda.ovito.SegmentModifier`, `DefectsModifier` and
 `VoidModifier` are OVITO pipeline modifiers (OVITO 3.11 or newer) running
-`rmda.segment`, `rmda.defects` and `rmda.void`, with the same options as
+`rmda.segment`, `rmda.defects` and `rmda.void`, with their main options as
 settings. In OVITO Pro, install the package into OVITO's interpreter (`ovitos
 -m pip install rmda`, or *Install additional package* in the Python settings)
 and they appear in the modifier list as *RMDA grain segmentation*, *RMDA
@@ -3203,7 +3210,7 @@ acts only between frames.
 | `cluster(f, cutoff=None, knear=None, min_size=1, select=None, only_selected=False, sort_by_size=False, unwrap=False, properties=False, pair_cutoffs=None)` (alias `clusters`) | `rmda cluster` | exactly one of `cutoff` / `knear` / `pair_cutoffs` (`--pair-cutoff` as a dict `{(a, b): r}`, types by number or name; not available through `f.run`); `properties=True` is `--table`: the per-cluster `ClusterSize`, `ClusterMass`, `ClusterCenterOfMass`, `ClusterRadiusOfGyration`, `ClusterGyrationTensor`, `ClusterPercolates` go to `f.tables["clusters"]` (one row per cluster), `unwrap=True` attaches `UnwrappedPosition` |
 | `warren_cowley(f, shells=None, edge_correct=False)` | `rmda wc` | `shells` as a list (`[12, 18]`) or a string (`"0,12"`); default `"0,12"` |
 | `grain_boundaries(f, w_db=None, unassigned_is_boundary=False, min_grain_size=100, no_adopt_orphans=False)` | `rmda grain-boundaries` | PTM and grains into a fresh store as the CLI runs them; attaches `GrainBoundary` (and `Grain`, PTM's columns); returns the `gb_*` scalars plus the `grains` table (the `--grain-table` content by property name, with `GrainBoundaryCount`), also in `f.tables["grains"]` |
-| `void(f, site_reference="auto", min_sites=2, cutoff=None, regions=[], grain_column=None, segment=False, tracker=None, experimental=False, lattice="fcc", nn_distance=2.86, reference=None, map="none", region=None, samples=40000, seed=11, epsilon=0.01, epsilons=None, strain=False, strain_spacing=None, strain_sigma=None, excess=False, thermal_window=False)` | `rmda void` | method A by default (§3.14): the void census on the `defects` census, returning the CLI's scalars, a `voids_table` dict of columns and `grain_events` (an unmeasured grain is a `UserWarning`, as on the CLI's stderr); `tracker=rmda.GrainTracker()`, passed frame after frame, keeps grain ids as a series does. With `experimental=True`, method B, whose arguments (`lattice` … `thermal_window`) are refused without it, as on the CLI; `region`/`epsilons` as lists or the CLI's comma strings. Method B returns as numbers what the CLI prints: `face_normals`, `circumradius`, `observed_nn`, `nn_drift`, `region`, `region_volume`, `void_volume` ± `void_standard_error` (`void_hits`, `void_samples`, `void_fraction`), with `epsilons` the `extrapolated_*` fit and per-epsilon lists, with `excess` the `excess_*` figures, with `strain` the `strain_*` mesh figures, with `thermal_window` (the CLI's `--thermal-window`) `face_gap`, `face_gap_bonds`, `window_volume` ± `window_standard_error`, `window_coefficients`, `window_residual` and per-epsilon lists. An nn mismatch over 10 % is a Python warning |
+| `void(f, experimental=False, lattice="fcc", nn_distance=2.86, reference=None, map="none", region=None, samples=40000, seed=11, epsilon=0.01, epsilons=None, strain=False, strain_spacing=None, strain_sigma=None, excess=False, thermal_window=False, site_reference="auto", min_sites=2, cutoff=None, regions=[], grain_column=None, segment=False, tracker=None)` | `rmda void` | method A by default (§3.14): the void census on the `defects` census, returning the CLI's scalars, a `voids_table` dict of columns and `grain_events` (an unmeasured grain is a `UserWarning`, as on the CLI's stderr); `tracker=rmda.GrainTracker()`, passed frame after frame, keeps grain ids as a series does. With `experimental=True`, method B, whose arguments (`lattice` … `thermal_window`) are refused without it, as on the CLI; `region`/`epsilons` as lists or the CLI's comma strings. Method B returns as numbers what the CLI prints: `face_normals`, `circumradius`, `observed_nn`, `nn_drift`, `region`, `region_volume`, `void_volume` ± `void_standard_error` (`void_hits`, `void_samples`, `void_fraction`), with `epsilons` the `extrapolated_*` fit and per-epsilon lists, with `excess` the `excess_*` figures, with `strain` the `strain_*` mesh figures, with `thermal_window` (the CLI's `--thermal-window`) `face_gap`, `face_gap_bonds`, `window_volume` ± `window_standard_error`, `window_coefficients`, `window_residual` and per-epsilon lists. An nn mismatch over 10 % is a Python warning |
 | `ws(f, reference=None, lattice="fcc", nn_distance=2.86, fit_self=False, affine_map="none", tolerance=None, cutoff=None, orientation=None, search_sample=100000, void_min_sites=1)` | `rmda ws` | `reference` is a path, a `Frame` or an `Atoms`; `fit_self` is `--self`; `affine_map` is `--map` (`"none"`, or `"reference"` for `to-reference`); with `reference`, the pure-WS census: `tolerance` only sets `ws_config_unmatched`, `cutoff` is ignored |
 | `segment(f, threshold=5.0, core_angle=2.0, min_size=100, adopt=True, rmsd_cutoff=0.1, dhcp=False, mode="crystallite", ptm_order=None, dhcp_merge_faults=False, regrow="flood", min_bonds=4, stacking_faults="merge")` | `rmda segment` | attaches `Grain` and `StructureType`; returns the `segment_*` scalars plus `grains` and `pairs` tables (dicts of numpy columns). `mode="auto"` is OVITO's algorithm (§2.8), `dhcp`/`dhcp_merge_faults` are `--dhcp`/`--dhcp-merge-faults`; `regrow` (`"flood"`, `"orientation"`), `min_bonds` and `stacking_faults` (`"merge"`, `"separate"`) are `--regrow`, `--min-bonds` and `--stacking-faults` |
 | `defects(f, regions=[], grain_column=None, reference="auto", segment=False, seg_threshold=2.0, seg_min_size=100, boundary_width=None, min_atoms=100, rmsd_cutoff=0.1, patch_size=None, cluster_cutoff=None, dhcp=False, seg_mode="crystallite", ptm_order=None, ws_reference=None, ws_affine="off", antisites=False, local_merge="union", tracker=None, resolve_ambiguous=False, seg_regrow="orientation", seg_stacking_faults="merge")` | `rmda defects` (one frame) | `grain_column` may name an attached property (the `Grain` that `segment` just attached) or an input column; `regions` and `grain_column` together are an error. Returns the `defects_*` scalars, `cluster_cutoff`, the `grains`, `vacancies`, `interstitials` and `clusters` tables, and per-atom `atom_grain` and `displacement` (NaN outside measured grains). With `segment=True` the `segment_*` scalars too; `seg_regrow` and `seg_stacking_faults` are `--seg-regrow` and `--seg-stacking-faults`. `ws_reference` (a path or a frame) and `ws_affine` are `--ws-reference` and `--ws-affine`; grains are then labelled on the reference, and the vacancy and interstitial tables carry `site_id`. `local_merge` and `resolve_ambiguous` are `--local-merge` and `--resolve-ambiguous`; `reference` takes every `--reference` value, `"periodic"` included. `tracker=rmda.GrainTracker()`, passed frame after frame with `segment=True`, keeps grain ids and events as a series does. `antisites=True` is `--antisites` (any reference, `local` included): the `defects_antisites*` scalars and the three antisite-cluster ones, grain columns `antisites`, `gb_antisites`, `sublattice_types`, an `antisites` table (`atom`, `id`, `type`, `site_type`, `position`, `site_position`, `grain`, `boundary`, `site_id`, `cluster`), and in `clusters` an `antisites` column with the antisite-only clusters as extra rows. Grains not measured (too small, not crystalline) raise a `UserWarning`, as the CLI warns on stderr: with none measured the zero counts are not a defect-free crystal |
@@ -3277,20 +3284,20 @@ Run one with, e.g., `cargo test --release -p rmda-core --test cna_scale -- --ign
 |---|---|
 | `crates/rmda-core/src/**` | unit tests, colocated with the code |
 | `crates/rmda-core/src/analysis/grains.rs` | 58 grain-segmentation tests: disorientation, labelling, graph merging, cleanup, dissolution and orphan adoption |
-| `crates/rmda-core/src/analysis/cluster.rs` | 24 connected-component tests: both modes, labelling, min-size, stats, selection, sorting, unwrapping, percolation, thread invariance, and OVITO 3.15 parity on synthetic frames (`tests/data/cluster_ovito_expected.txt`, regenerated by `tools/cluster_ovito_expected.py`) |
+| `crates/rmda-core/src/analysis/cluster.rs` | 27 connected-component tests: both modes, labelling, min-size, stats, selection, sorting, unwrapping, percolation, thread invariance, and OVITO 3.15 parity on synthetic frames (`tests/data/cluster_ovito_expected.txt`, regenerated by `tools/cluster_ovito_expected.py`) |
 | `crates/rmda-core/src/graph.rs` | 8 shared union–find and canonical-labelling tests |
 | `crates/rmda-core/src/analysis/grain_table.rs` | 15 per-grain CSV table tests: columns, `nan`, ragged rows, empty frames |
 | `crates/rmda-cli/tests/cluster.rs` | `rmda cluster` end-to-end, all three modes, selection, table, unwrap, 20 tests |
-| `crates/rmda-core/src/analysis/rdf.rs` | 11 RDF tests: exact lattice shell counts, `g = 1` on a uniform lattice, partial doubling, bin edges |
+| `crates/rmda-core/src/analysis/rdf.rs` | 14 RDF tests: exact lattice shell counts, `g = 1` on a uniform lattice, partial doubling, bin edges |
 | `crates/rmda-cli/tests/rdf.rs` | `rmda rdf` end-to-end, 12 tests |
 | `crates/rmda-core/src/analysis/warren_cowley.rs` | 24 Warren–Cowley tests: the textbook L1₂ matrix, hand-counted simple-cubic shells, rank semantics, selection, asymmetry, thread invariance, edge correction |
 | `crates/rmda-cli/tests/wc.rs` | `rmda wc` end-to-end, 13 tests |
 | `crates/rmda-core/src/analysis/grain_boundaries.rs` | 13 seam-detection tests: two rule variants that miss the seam (as negative controls), a one-atom grain, unassigned neighbours, slab thickness, refusals |
 | `crates/rmda-core/tests/grain_boundaries_bicrystal.rs` | the seam on real 3D bicrystals: planarity, no holes, order-invariance, 7 tests |
 | `crates/rmda-cli/tests/grain_boundaries.rs` | `rmda grain-boundaries` end-to-end, 9 tests |
-| `crates/rmda-core/tests/grain_seg_validation.rs` | `rmda segment`'s algorithm (§2.8): single crystals near the fundamental-zone boundary, bicrystals, a Voronoi polycrystal, a stacking fault, a Σ3 twin, thread invariance, 6 tests |
+| `crates/rmda-core/tests/grain_seg_validation.rs` | `rmda segment`'s algorithm (§2.8): single crystals near the fundamental-zone boundary, bicrystals, a Voronoi polycrystal, a stacking fault, a Σ3 twin, thread invariance, 9 tests |
 | `crates/rmda-core/tests/defects_synthetic.rs` | the census (§2.9): planted vacancies and dumbbells, strained slabs, free clusters, a bicrystal, HCP, bent and graded crystals under patches, patch seams, thread invariance, threaded grains, one bent round the box (counted on a periodically bent lattice), a narrow threaded strip not refused for its slip, 13 tests |
-| `crates/rmda-cli/tests/defects_cmd.rs` | `rmda defects` end-to-end: regions, segmentation, patch vs global, series mode with resume and refusal, unnumbered baselines, stacking faults, 7 tests |
+| `crates/rmda-cli/tests/defects_cmd.rs` | `rmda defects` end-to-end: regions, segmentation, patch vs global, series mode with resume and refusal, unnumbered baselines, stacking faults, gb atoms, 31 tests |
 | `crates/rmda-cli/tests/poly3.rs` | the three-lattice (FCC/BCC/HCP) polycrystal over three frames: `segment` grain counts and labels, exact interior V/I per grain, `grain_events.csv` (ignored: expensive) |
 | `crates/rmda-core/src/io/**` | readers and writers: binary dumps against LAMMPS `binary2txt`, data-file styles, type labels, velocities, column skipping, gzip streaming, the frame index, parallel vs serial parse bit-identity |
 | `crates/rmda-core/tests/ws_self_reference.rs` | 256k-atom HEA defect counts |
@@ -3300,12 +3307,12 @@ Run one with, e.g., `cargo test --release -p rmda-core --test cna_scale -- --ign
 | `crates/rmda-core/tests/cna_golden.rs`, `ptm_oracle.rs` | OVITO agreement |
 | `crates/rmda-core/tests/memory_budget.rs` | memory bounds at scale |
 | `crates/rmda-cli/tests/ws.rs` | `rmda ws` end-to-end, 17 tests |
-| `crates/rmda-cli/tests/void.rs` | `rmda void` end-to-end, 9 tests |
+| `crates/rmda-cli/tests/void.rs` | `rmda void` end-to-end, 13 tests |
 | `crates/rmda-cli/tests/analyze.rs` | `rmda analyze` end-to-end: multi-analysis output, the per-frame `-o` prefix files, refusals, 8 tests |
 | `crates/rmda-cli/tests/defects.rs` | the `--defects` marker files: row semantics, cells, `void_id`, 14 tests |
-| `crates/rmda-cli/tests/streaming.rs` | frame-at-a-time input: a trajectory is parsed one frame at a time, 6 tests |
+| `crates/rmda-cli/tests/streaming.rs` | frame-at-a-time input: a trajectory is parsed one frame at a time, 7 tests |
 | `crates/rmda-cli/tests/mic_parity.rs`, `mic_parity.py` | minimum-image and cell geometry against NumPy and a brute-force enumeration, skipping without ASE/numpy, 1 test |
-| `crates/rmda-cli/tests/python_bindings.rs`, `python_parity.py` | the `rmda` Python module (§5): the Rust harness's surface checks plus the script's scalar/histogram/label parity against the CLI, 5 tests |
+| `crates/rmda-cli/tests/python_bindings.rs`, `python_parity.py` | the `rmda` Python module (§5): the Rust harness's surface checks plus the script's scalar/histogram/label parity against the CLI, 9 tests |
 
 ### Reference data
 
@@ -3322,7 +3329,7 @@ passes, so a checkout without the data stays green.
 |---|---|
 | `data.relaxed-40-HEA-reference` | clean relaxed FCC alloy, 256,000 atoms, no defects |
 | `data.relaxed-40-HEA-lastframe` | the same alloy with planted point defects |
-| `data.final-lastframe-{Al,W,Zr}-2000` | 2000 K elemental MD frames after cascades |
+| `data.final-lastframe-{Al,W,Zr}-2000` | elemental MD frames after 2000 cascades of 5 keV at 300 K |
 | `lastframe-HEA-poly.data` | HEA polycrystal, 42,432 atoms, 4 FCC grains, 39 % of atoms non-crystalline; the OVITO grain-segmentation parity fixture |
 
 `RMDA_CASCADE_DIR`, used by `cascade_frames_count_as_periodic_single_crystals`

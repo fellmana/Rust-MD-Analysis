@@ -98,7 +98,7 @@ by a stacking fault or damaged past these with a local lattice per defect.
 | film on a substrate | `--region 'z <= Z' --region 'z > Z'` |
 | a defect-free reference frame exists | `--ws-reference REF` (OVITO's Wigner–Seitz) |
 
-`documentation.md` §3.8 explains each reference and its known limits.
+`documentation.md` §3.7 explains each reference and its known limits.
 
 Large series run as SLURM array jobs: `rmda run config.toml --shard I/N` per task, then
 `rmda merge results` (`examples/` has configs).
