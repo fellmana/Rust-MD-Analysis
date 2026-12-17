@@ -1079,11 +1079,11 @@ scale to 10⁸ atoms, and it stays close to OVITO's semantics.
 
    This step is itself a flood fill, so it can bridge what step 3 was built to keep apart. In a relaxed
    polycrystal the lattice between the dislocations of a 10–20° boundary bends from one grain's
-   orientation to the other's and stays BCC; a chain of 1–2° bonds crosses it. On the 128M W polycrystal
-   (32 grains, frame 0 of tabgap-32) θ_core = 2° gave 24 grains, its five largest each two to five of
-   OVITO's grains 9.5–27° apart (ARI 0.62 against OVITO's automatic segmentation); 1° gave 34 grains,
-   still joining the 9.5° pair; 0.5° gave 32 with OVITO's sizes to 0.1 %. The synthetic boundaries of
-   the validation tests are sharp, so none had caught it. A smaller θ_core everywhere fragments the
+   orientation to the other's and stays BCC; a chain of 1–2° bonds crosses it. On a relaxed W
+   polycrystal a fixed θ_core of 2° joined grains up to about 25° apart into one crystallite, so fewer
+   grains came out than OVITO's automatic segmentation finds; 1° still joined the closest pairs, and
+   0.5° everywhere found OVITO's grains with matching sizes. The synthetic boundaries of the
+   validation tests are sharp, so none had caught it. A smaller θ_core everywhere fragments the
    interiors (thermal noise is ~1°) and leaves step 3 more nodes, and no fixed value is safe for every
    gradient. So the step is adaptive (`SPLIT_ROUNDS`, `SPLIT_ATOMS`): a crystallite with at least 100
    atoms more than `threshold`/2 from its own symmetry-aligned mean, which no grain of `threshold` can
@@ -1126,8 +1126,8 @@ scale to 10⁸ atoms, and it stays close to OVITO's semantics.
    with its surroundings. A dislocation pair's net turn between its lines, about b/d for spacing d, is
    not antisymmetric and is not averaged out; it is small next to a boundary unless d is a few nm.
 
-   `flood` stays the default of `SegConfig` and `rmda segment` so that results calibrated on it (the 128M W polycrystal against OVITO)
-   do not move; a split under `flood` prints a warning. Tests: `tests/grain_seg_low_angle.rs`, two BCC
+   `flood` stays the default of `SegConfig` and `rmda segment` so that results calibrated on it (against OVITO) do not
+   move; a split under `flood` prints a warning. Tests: `tests/grain_seg_low_angle.rs`, two BCC
    slabs 3.5° apart in twist, 0.6° orientation noise, `threshold` 2°:
    - with a ±1.5° distorted layer 25 Å deep on one side, `flood` puts 12 % of that grain in the other,
      `orientation` none;
@@ -1136,8 +1136,8 @@ scale to 10⁸ atoms, and it stays close to OVITO's semantics.
    - thread invariance.
 
    A first version kept the probe's own fragmentation (regrew the crystallite at θ_core/2ⁿ and kept
-   whatever came out) and flagged crystallites by `min_size`. On the 128M frame it gave 1916 grains for
-   32: every whole grain has a bent edge past threshold/2, so all were regrown down to 0.25°, which
+   whatever came out) and flagged crystallites by `min_size`. On a relaxed polycrystal it gave tens of times
+   as many grains as there are: every whole grain has a bent edge past threshold/2, so all were regrown down to 0.25°, which
    thermal noise breaks into fragments of one or a few atoms; those share fewer than `min_bonds` bonds,
    cannot merge, and leave the larger patches between them as separate grains. With `min_size = 0` (the
    Python surface test) a single noisy atom flagged a 32-atom cell into 19 grains. Growing the pieces back

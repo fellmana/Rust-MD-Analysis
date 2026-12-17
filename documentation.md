@@ -731,10 +731,9 @@ acceptable misorientations cannot bridge two real grains:
    as wide: between the lines of a dislocation pair d apart the lattice is
    turned by about b/d, and for d of a few nm atoms there can still go to the
    other grain. When the boundaries are known, `--region` or `--grain-column`
-   is exact. On the 128M-atom
-   W polycrystal (32 grains) a fixed 2° gave 24 grains, five of them two to
-   five real grains 9–27° apart; 0.5° everywhere gave OVITO's 32, with
-   matching sizes.
+   is exact. On a relaxed W polycrystal a fixed
+   2° joined grains up to about 25° apart; 0.5° everywhere found OVITO's grains,
+   with matching sizes.
 2. **Crystallite graph.** Bonds between different crystallites are counted per
    pair, and every crystallite gets a symmetry-aligned mean orientation.
 3. **Merge.** Pairs are merged in order of the disorientation between their

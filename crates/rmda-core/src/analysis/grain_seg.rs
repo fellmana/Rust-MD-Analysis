@@ -468,8 +468,8 @@ pub fn segment(
     // Bonds below the core angle chain atom to atom with no bound on the
     // total turn: through the bent lattice between the dislocations of a
     // relaxed 10–20° boundary, a chain of 1–2° bonds joins the two grains
-    // into one crystallite before step 3 compares any means (the 128M W
-    // polycrystal: 24 grains where OVITO finds 32).
+    // into one crystallite before step 3 compares any means, and a relaxed
+    // polycrystal comes out with fewer grains than OVITO finds.
     //
     // So a crystallite with at least `SPLIT_ATOMS` atoms more than
     // threshold/2 from its own mean, which no single grain holds, is probed:

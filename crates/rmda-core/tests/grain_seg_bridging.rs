@@ -5,8 +5,8 @@
 //! boundary bends from one grain's orientation to the other's, and the atoms
 //! there are still BCC. With the default 2° core angle a chain of bonds that
 //! each turn less than that crossed such boundaries, so whole grains came out
-//! as one crystallite before the merge step compared any means (the 128M W
-//! polycrystal: 24 grains where OVITO finds 32). Here two BCC grains 12° apart
+//! as one crystallite before the merge step compared any means, and a
+//! relaxed polycrystal came out with fewer grains than OVITO finds. Here two BCC grains 12° apart
 //! are joined by a 30 Å band whose orientation turns linearly from one to the
 //! other: 0.6° per first-shell bond across it, well inside the core angle.
 //! The orientations are set directly (PTM is not run), so the test isolates
@@ -153,8 +153,8 @@ fn a_thermal_grain_with_a_bent_edge_stays_one_grain() {
     // 5° over its last 13 Å: hundreds of atoms more than threshold/2 from the
     // mean, all in one crystallite at the 2° core angle, so it is probed.
     // Regrown at a core angle near the noise, a grain falls apart into
-    // fragments that share too few bonds to merge again (1916 grains for 32
-    // on the 128M W polycrystal). min_size 0 keeps every fragment, as the
+    // fragments that share too few bonds to merge again (a relaxed
+    // polycrystal shatters into tens of times its grains). min_size 0 keeps every fragment, as the
     // Python surface test does: with the fragments kept as crystallites this
     // block gave 237 grains. A bend is no boundary; the grain stays whole.
     let (cell, pos, mut ptm, _) = graded_bicrystal();
