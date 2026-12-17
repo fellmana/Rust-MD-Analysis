@@ -29,7 +29,7 @@
 //! `StructureOrientation`; it is not recomputed here.
 
 use crate::analysis::ptm::quat::quat_rot;
-use crate::analysis::ptm::quat_tables::{CUBIC, HCP as HCP_GROUP, ICOSAHEDRAL};
+use crate::analysis::ptm::quat_tables::{CUBIC, HCP_CONVENTIONAL as HCP_GROUP, ICOSAHEDRAL};
 use crate::analysis::ptm::structure;
 use crate::analysis::{Analysis, AnalysisContext, Summary};
 use crate::data::property::{DType, PropertyStore};
@@ -680,7 +680,13 @@ impl Analysis for Grains {
                 // pairing them with a crystalline neighbour.
                 let bonded = match (quats[i], quats[j], point_group(types[j])) {
                     (Some(qi), Some(qj), Some(g)) => {
-                        let d = disorientation(&qi, &qj, g);
+                        // Across a stacking fault (FCC–HCP) the two templates'
+                        // frames differ: compare through the frame map.
+                        let d = if ti == types[j] {
+                            disorientation(&qi, &qj, g)
+                        } else {
+                            crate::analysis::orient::disorientation_between(ti, &qi, types[j], &qj)
+                        };
                         if merging {
                             bridges.push((i as u32, j as u32, d));
                         }
@@ -1126,7 +1132,7 @@ mod tests {
         assert_eq!(point_group(structure::FCC).map(|g| g.len()), Some(24));
         assert_eq!(point_group(structure::BCC).map(|g| g.len()), Some(24));
         assert_eq!(point_group(structure::ICO).map(|g| g.len()), Some(60));
-        assert_eq!(point_group(structure::HCP).map(|g| g.len()), Some(6));
+        assert_eq!(point_group(structure::HCP).map(|g| g.len()), Some(12));
     }
 
     #[test]
@@ -1531,7 +1537,8 @@ mod tests {
 
         #[test]
         fn type_mismatch_blocks_the_bond_unless_stacking_faults_is_allowed() {
-            // Identical orientations, so only the structure types differ: FCC
+            // Coherent orientations (the HCP atoms' `q_F · m`, the frame map of
+            // a stacking fault), so only the structure types differ: FCC
             // against HCP. Strict mode must split; with `stacking_faults` the same
             // fixture joins, which is the pair OVITO allows across a stacking
             // fault. Note the HCP atoms need an orientation, since a type with no
@@ -1547,7 +1554,7 @@ mod tests {
                     }
                 })
                 .collect();
-            let quats = vec![[1.0, 0.0, 0.0, 0.0]; 10];
+            let quats = coherent(&types);
             let run = |faults: bool| {
                 let (f, s) = fixture(
                     UnitCell::orthorhombic(10.0, 20.0, 20.0),
@@ -1942,6 +1949,22 @@ mod tests {
             assert!((mo[0] - 30.0).abs() < 1e-6, "grain 0 reads {mo:?}");
         }
 
+        /// The identity orientation for FCC atoms and the coherent one across
+        /// a stacking fault, `q_F · m`, for HCP atoms.
+        fn coherent(types: &[i32]) -> Vec<[f64; 4]> {
+            let m = crate::analysis::orient::hcp_to_fcc();
+            types
+                .iter()
+                .map(|&t| {
+                    if t == structure::HCP {
+                        quat_rot([1.0, 0.0, 0.0, 0.0], m)
+                    } else {
+                        [1.0, 0.0, 0.0, 0.0]
+                    }
+                })
+                .collect()
+        }
+
         #[test]
         fn mean_structure_type_is_a_majority_vote_not_an_average() {
             // FCC and HCP in one grain, which is only reachable with
@@ -1962,7 +1985,7 @@ mod tests {
                     }
                 })
                 .collect();
-            let quats = vec![[1.0, 0.0, 0.0, 0.0]; n];
+            let quats = coherent(&types);
             let (f, mut store) = fixture(
                 UnitCell::orthorhombic(n as f64, 20.0, 20.0),
                 &pos,
@@ -2008,7 +2031,7 @@ mod tests {
             let n = 2;
             let pos: Vec<[f64; 3]> = (0..n).map(|i| [i as f64, 0.0, 0.0]).collect();
             let types = vec![structure::HCP, structure::FCC];
-            let quats = vec![[1.0, 0.0, 0.0, 0.0]; n];
+            let quats = coherent(&types);
             let (f, mut store) = fixture(
                 UnitCell::orthorhombic(2.0, 20.0, 20.0),
                 &pos,
