@@ -1644,9 +1644,9 @@ pub fn estimate_nn(cell: &UnitCell, positions: &[Coord3], hint: f64) -> Result<f
     //
     // - Not a minimum. The nearest neighbour of each first-shell atom is the
     //   *smallest* of 12 draws from the spacing distribution, so it reads low by
-    //   construction, and taking the median over atoms does not recover it: 2.3836 A
-    //   against a true 2.4932 A on the HEA reference, an error of the estimator and
-    //   not of the data, and it started every fit 4% short.
+    //   construction, and taking the median over atoms does not recover it: about 4%
+    //   short on a thermal alloy, an error of the estimator and not of the data,
+    //   and it started every fit that short.
     // - Not a per-atom statistic. A corner atom of a 3x3x3 BCC block has one
     //   first-shell neighbour and three second-shell ones, so its own median *is* a
     //   second-shell distance -- and half the atoms in a block that small are corners.
@@ -1762,16 +1762,16 @@ pub fn estimate_nn(cell: &UnitCell, positions: &[Coord3], hint: f64) -> Result<f
     // The shortest *run* alone is not enough either, and the alloy is why. A relaxed
     // solid has a few anomalously short pairs -- thermal fluctuation tails, an
     // occasional bad contact -- and those land in the histogram as a small cluster of
-    // bins isolated from everything else. The HEA reference has such a cluster at
-    // 2.167 A, and taking the shortest run selects it and nothing else, moving the
-    // estimate 13% low and every fit with it. A coordination shell always carries a
+    // bins isolated from everything else. Such a cluster ~13% below the first shell
+    // is the shortest run, and taking it would move the estimate 13% low and every
+    // fit with it. A coordination shell always carries a
     // large share of the pairs; a handful of outliers never do, and the run has to
     // hold at least 1% of them to count as a shell. For reference: a perfect lattice
     // puts about half its pairs in the first shell, and a dense alloy a bit less than
     // half, so 1% is a floor only an outlier cluster falls through.
     //
-    // Runs, not individual bins, because a first shell is not a delta: the HEA first
-    // shell spreads over 2.28-2.71 A, so the lowest populated bin is the tail of that
+    // Runs, not individual bins, because a first shell is not a delta: a thermal
+    // alloy's first shell spreads over ±8%, so the lowest populated bin is the tail of that
     // spread and taking it alone is the 4%-low per-atom minimum again. Bins are
     // also allowed to be empty inside a run, and three in a row end it -- a perfect
     // lattice leaves 1364 of them between its shells, and a sparse one is not cut in

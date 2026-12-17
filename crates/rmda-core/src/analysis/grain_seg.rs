@@ -23,8 +23,8 @@
 //! 4. **Cleanup.** Grains below `min_size` dissolve. Unassigned atoms
 //!    (non-crystalline included) take the grain nearest to them along a path
 //!    through unassigned atoms (multi-source Dijkstra over 12-nearest-neighbour
-//!    bonds). This reproduces OVITO's orphan adoption on the HEA polycrystal
-//!    fixture for 99.4 % of atoms, where a neighbour majority vote gets 97.9 %.
+//!    bonds). This reproduces OVITO's orphan adoption on a polycrystal for
+//!    99.4 % of atoms, where a neighbour majority vote gets 97.9 %.
 //!    Grains are numbered by decreasing size, ties by lowest atom index.
 //!
 //! Every pass is deterministic for any thread count: union-find roots are the

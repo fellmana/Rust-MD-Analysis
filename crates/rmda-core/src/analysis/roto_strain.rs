@@ -1296,8 +1296,7 @@ mod tests {
         assert!(worst < 1e-9, "worst per-atom error {worst} exceeds 1e-9");
     }
 
-    /// A strained FCC block must report the strain, and by the right amount — this is the
-    /// composition that the HEA fixture is made of.
+    /// A strained FCC block must report the strain, and by the right amount.
     #[test]
     fn fcc_block_reports_its_dilation() {
         let pc = Fcc { a: A }.primitive();

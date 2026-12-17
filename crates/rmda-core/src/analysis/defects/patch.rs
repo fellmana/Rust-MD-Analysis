@@ -154,7 +154,7 @@ pub fn build(
 
     // Local T per voxel, from its own neighbour vectors. One voxel per task:
     // `Par::fill` hands out 65 536-item chunks, which would put every patch of a
-    // grain (the thin film's 2268) on one thread.
+    // grain (thousands, on a large frame) on one thread.
     let serial = Par::new(1);
     let mut local_t: Vec<Option<crate::cell::Mat3>> = vec![None; nvox];
     let fit_voxel = |v: usize, o: &mut Option<crate::cell::Mat3>| {

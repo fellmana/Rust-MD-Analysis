@@ -1215,10 +1215,9 @@ pub(super) fn census(inp: &LocalInput, par: &Par) -> Result<(Census, LocalStats)
                     // incoherent: a dislocation between them). Count the
                     // cluster as a partial region: what its own census
                     // finds outside the accepted regions. The atom-by-atom
-                    // count would lose a loop's content: on thin film 999 it
-                    // gives the substrate I 1038 for global's 2052 (2005
-                    // with partial regions), and the film V 11 897 for
-                    // patch's 12 963 (12 965).
+                    // count would lose a loop's content: on a measured thin
+                    // film it gave half the global interstitial count in the
+                    // substrate (partial regions: within ~2 %).
                     let spheres: Vec<(Coord3, f64)> = slots
                         .iter()
                         .flatten()
@@ -1433,7 +1432,7 @@ pub(super) fn census(inp: &LocalInput, par: &Par) -> Result<(Census, LocalStats)
     let sphere_cell = 2.0 * max_r.max(nn) + 2.0 * nn;
     let sng = frac_bins(cell, sphere_cell);
     // Keys wrap on a periodic axis as the lookup below wraps them: in a box
-    // not a multiple of the cell (thin film 192 A, the 128M frame 1270 A,
+    // not a multiple of the cell (a 192 A film, the 128M frame 1270 A,
     // cells ~150 A) an unwrapped key leaves a region whose centre lies past
     // the last whole cell unfound, and the atom-by-atom count counts its
     // sites again (an FCC Frank loop's 102 vacancies count 194).

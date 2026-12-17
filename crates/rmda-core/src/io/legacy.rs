@@ -1316,7 +1316,7 @@ mod tests {
     }
 
     /// The acceptance check on a real file: set `RMDA_EQUIV_FILE` to a LAMMPS
-    /// data or dump file (e.g. the 5.76M-atom thin film) and run with
+    /// data or dump file (e.g. a multi-million-atom frame) and run with
     /// `--ignored`. Every frame of a dump is compared.
     #[test]
     #[ignore]

@@ -8,7 +8,7 @@ use crate::prelude::*;
 use std::io::Read;
 
 /// Measured peak anonymous memory per atom of a defect census (design
-/// §16.8, §24): 193 B/atom for thin film frame 999 under `auto` (1.11 GB,
+/// §16.8, §24): 193 B/atom for a thin-film frame under `auto` (1.11 GB,
 /// 5.76M atoms), 245 B/atom under `local` (1.41 GB); the 128M frame peaks
 /// near 170 B/atom. The range bounds them from above. Small frames add a few hundred MB of fixed cost.
 const DEFECTS_BYTES_PER_ATOM: (f64, f64) = (190.0, 250.0);
@@ -140,7 +140,7 @@ pub(crate) fn command(config: &Path, sets: &[String]) -> Result<()> {
             }
         );
         println!(
-            "time:    no prediction; measured: thin film 5.76M atoms, auto, ~50 s per frame on \
+            "time:    no prediction; measured: a 5.76M-atom thin film, auto, ~50 s per frame on \
              12 threads; a 128M-atom polycrystal on an 80-thread node: ~49 min with the default \
              `--local-merge union` (its merge is mostly in order), ~7.5 min with `partial` \
              (level-parallel; totals within 0.2 % on that frame)"

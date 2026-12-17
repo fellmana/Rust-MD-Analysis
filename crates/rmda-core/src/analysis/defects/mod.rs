@@ -154,7 +154,7 @@ pub struct DefectsConfig {
 pub enum LocalMerge {
     /// Try the union with the regions it meets (up to six rounds), and count
     /// it as a partial region when the union is no region. The most accurate
-    /// (thin film 999 substrate I 2005 for global's 2052); serial.
+    /// (within ~2 % of the global count on a measured thin film); serial.
     #[default]
     Union,
     /// Count it as a partial region at once. The merge stage is ~13× cheaper
@@ -2414,8 +2414,8 @@ fn box_cells(cell: &UnitCell, t: &Mat3) -> [Coord3; 3] {
 /// the unstrained lattice (rounded, and one cell more or fewer along the
 /// axis's largest component), with no votes. A strip of extra or missing
 /// plane that every loop along an axis crosses hides the crystal's own
-/// count from the loops (Ti-tabgap-2: every x loop counts 69 cells, at 1.4 %
-/// strain, where the atoms fill 70); the box still holds it.
+/// count from the loops (at ~1.4 % strain every loop along an axis can count
+/// one cell fewer than the atoms fill); the box still holds it.
 fn with_box_candidates(
     cands: &[Vec<(Coord3, usize)>; 3],
     unstrained: &[Coord3; 3],

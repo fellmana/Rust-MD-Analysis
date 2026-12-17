@@ -27,7 +27,7 @@ pub(crate) fn command(ctx: &Ctx) -> Result<()> {
     let f = &frame;
     // The reference lattice is anchored at the box corner (`with_origin`
     // below), not at absolute coordinate zero. Every LAMMPS `write_data` file
-    // has nonzero bounds (the HEA fixtures sit at xlo = 2.3213...), and the
+    // can have nonzero bounds (xlo = 2.32 A, say), and the
     // reader stores positions unwrapped *and* `cell.origin`, so sites
     // generated from [0,0,0] would sit -xlo off the atoms: 2.32 A of offset
     // on a 2.49 A nearest-neighbour spacing reports ~64k vacancies in a

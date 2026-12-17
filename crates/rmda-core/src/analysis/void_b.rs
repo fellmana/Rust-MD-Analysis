@@ -43,7 +43,7 @@
 //! reported as a void volume on a real crystal.** Holding the normals ideal while the centres
 //! are the observed positions makes φ a measure of *how far the atoms are from their ideal
 //! sites*, so `{φ > 1}` is a shell around every displaced atom rather than a cavity. Measured
-//! on the relaxed 256k-atom HEA fixture, which method A reports as having **zero** defects:
+//! on a relaxed 256k-atom alloy, which method A reports as having **zero** defects:
 //!
 //! ```text
 //! ε      V(ε) [Å³]    share of the 40×40 Å sample
@@ -675,8 +675,8 @@ pub fn estimate_void_volume(
 ///
 /// # The extrapolation is quadratic, and it has to be
 ///
-/// The obvious prescription is to "fit a line through ≥2 ε values". Measured on the relaxed
-/// 256k-atom HEA fixture, that does not work: `V(ε)` falls 1283 → 768 → 112 → 0 Å³ at
+/// The obvious prescription is to "fit a line through ≥2 ε values". Measured on a relaxed
+/// 256k-atom alloy, that does not work: `V(ε)` falls 1283 → 768 → 112 → 0 Å³ at
 /// ε = 0.01, 0.02, 0.05, 0.10, so the implied slope changes by a factor of 20 across the
 /// range. A line fitted through the two smallest values extrapolates to **1798 Å³ of void in a
 /// crystal that has none** — the thermal shell is strongly curved near φ = 1, and a straight
@@ -849,7 +849,7 @@ pub fn extrapolate_to_phi_one(
 /// excess(ε) = V_sample(ε) − V_ideal(ε)
 /// ```
 ///
-/// cancels the shell instead of extrapolating it away. On the relaxed HEA fixture the sample
+/// cancels the shell instead of extrapolating it away. On a relaxed alloy the sample
 /// measures 1339.7 Å³ at ε = 0.01 while the ideal lattice measures 0, so the excess is the full
 /// shell — which is the honest answer, and a reminder that the subtraction removes only what is
 /// common to both. It becomes a void volume only when the two lattices are the same shape, i.e.
@@ -904,7 +904,7 @@ impl ExcessVoid {
 /// void volume when the reference is the sample's own locally-relaxed structure — the case
 /// `void_b_reference` pins with a frame measured against itself, where every threshold cancels to
 /// zero. It becomes a displacement diagnostic when the reference is an ideal lattice, because then
-/// the two share no displacement at all: on the relaxed HEA fixture the sample reads 1339.7 Å³ at
+/// the two share no displacement at all: on a relaxed alloy the sample reads 1339.7 Å³ at
 /// ε = 0.01 while the ideal lattice reads 0, so the "excess" is the whole shell.
 ///
 /// The second case is not a defect in the routine, it is the physics: without a roto-strain

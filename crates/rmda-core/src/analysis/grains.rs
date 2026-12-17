@@ -2219,8 +2219,8 @@ mod tests {
             // `OTHER` atoms are `NO_GRAIN` before the `min_size` pass, which must
             // not index `sizes` with that sentinel (it would panic). The
             // two features are each tested alone, so only running both together
-            // reaches it -- this fixture is the HEA case, where a real snapshot
-            // has plenty of non-crystalline atoms at its grain boundaries.
+            // reaches it -- this fixture is the common case of a real snapshot,
+            // which has plenty of non-crystalline atoms at its grain boundaries.
             let n = 12;
             let pos: Vec<[f64; 3]> = (0..n).map(|i| [i as f64, 0.0, 0.0]).collect();
             // Two FCC blocks split by a misorientation, with OTHER atoms

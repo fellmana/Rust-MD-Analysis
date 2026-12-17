@@ -1100,8 +1100,7 @@ mod tests {
     }
 
     /// `WsRef` defaults `origin` to `[0,0,0]`, but every LAMMPS `write_data` file
-    /// has nonzero bounds (the Co-Fe-Mn-Ni fixtures sit at
-    /// `xlo = 2.3213234469867925`) and the reader keeps positions unwrapped *and*
+    /// can have nonzero bounds (`xlo = 2.32` here) and the reader keeps positions unwrapped *and*
     /// sets `cell.origin`, so the lattice must be anchored at the box corner
     /// (`with_origin(cell.origin)`, as `rmda ws` does). Anchoring it at absolute
     /// zero translates the whole site grid by `-xlo` relative to the atoms --
@@ -1110,7 +1109,7 @@ mod tests {
     /// *defect-free* reference crystal reads as 57614 vacancies.
     #[test]
     fn lattice_origin_defaults_to_the_box_corner_not_absolute_zero() {
-        let a = 3.525_933_827_650_641; // L/40 from the HEA fixture
+        let a = 3.525_933_827_650_641; // an FCC alloy's lattice constant
         let nc = 4usize;
         let xlo = 2.321_323_446_986_792_5;
         let mut cell = UnitCell::orthorhombic(nc as f64 * a, nc as f64 * a, nc as f64 * a);

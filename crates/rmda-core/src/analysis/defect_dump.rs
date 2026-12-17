@@ -430,10 +430,9 @@ fn site_frame(
         //
         // A site grid need not live in the same box the header describes. Under
         // `--self` the region is indexed modulo the box, so site index 0 can sit
-        // at the *far* edge of the fitted reference's origin: on the 256k-atom
-        // relaxed fixture the fitted origin lands near 74 A while the input box
-        // is [2.3, 143.4], and unwrapped site positions came out at 205-212 A --
-        // 60 A outside a 141 A box, in a file whose header claims that box. The
+        // at the *far* edge of the fitted reference's origin: a fitted
+        // origin half a box away from the input box's corner put unwrapped site
+        // positions far outside the box, in a file whose header claims that box. The
         // occupancy and the void ids are unaffected; only the printed coordinate
         // was wrong, and a vacancy rendered outside its own cell is worse than
         // useless because it still looks like a plausible point defect.
@@ -542,15 +541,14 @@ mod tests {
 
     /// Site positions are wrapped into the cell written in the header.
     ///
-    /// This is a regression test for a real one: on the 256k-atom relaxed HEA
-    /// fixture the fitted region's origin lands near 74 A while the input box is
-    /// [2.3, 143.4], and unwrapped site positions came out at 205-212 A. The
-    /// file's header still declared the 141 A input box, so all seven vacancies
-    /// were 60 A outside the cell they were reported in. The counts were right and
+    /// This is a regression test for a real one: a fitted region's origin half a
+    /// box away from the input box's corner put unwrapped site positions far
+    /// outside it, while the file's header still declared the input box, so every
+    /// vacancy was outside the cell it was reported in. The counts were right and
     /// the coordinates were not, which is the worst way for this to break.
     #[test]
     fn site_positions_are_wrapped_into_the_written_cell() {
-        // A cell whose origin is nowhere near zero, like the HEA fixture's.
+        // A cell whose origin is nowhere near zero, as `write_data` files can have.
         let mut cell = crate::cell::UnitCell::orthorhombic(10.0, 10.0, 10.0);
         cell.origin = [2.321_323_446_986_792_5; 3];
         // Two atoms, because `site_of_atom` below seats two of them on site 1.

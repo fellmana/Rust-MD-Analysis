@@ -422,8 +422,8 @@ impl Ptm {
         // OVITO's RMSD/interatomic-distance/lattice-constant outputs report,
         // and they are the interesting numbers when a structure is rejected.
         // Only the *label* is withdrawn. This is why an atom can be
-        // `OTHER` and still carry a finite RMSD, and why the reference
-        // snapshots have 27,112 such atoms on Al rather than 34,933.
+        // `OTHER` and still carry a finite RMSD, so counting atoms with a
+        // finite RMSD over-counts the matched ones.
         if res.best_kind != structure::OTHER {
             res.interatomic_distance = matcher::interatomic_distance(res.best_kind, res.scale);
             res.lattice_constant =
@@ -851,8 +851,8 @@ impl Ptm {
 
     /// Frame-derived search radius covering PTM's fixed 18-neighbour
     /// environment, sized from the number density (design §14.1: a fixed
-    /// radius under-coordinates a hot, expanded lattice — at 2000 K the 14th
-    /// neighbour sits beyond 4 Å for up to 99.8 % of Zr atoms). `0.0` for an
+    /// radius under-coordinates a hot, expanded lattice, whose 14th neighbour
+    /// can sit beyond a radius that suits the cold one). `0.0` for an
     /// empty frame, where there is no density to size anything from.
     pub fn search_radius(natoms: usize, volume: f64) -> f64 {
         if natoms == 0 || volume <= 0.0 {

@@ -221,9 +221,9 @@ pub fn count_voids(
                             // nearest neighbours, but most of the 27 × n_basis pairs are
                             // further apart than a bond and must not join the cluster.
                             //
-                            // Without this check the cell offset alone over-counts: on
-                            // the 256k HEA frame, seven vacancies scattered through 256k
-                            // sites came back as a single void of seven, because a
+                            // Without this check the cell offset alone over-counts: a
+                            // few vacancies scattered through a large frame came back as
+                            // a single void, because a
                             // diagonal cell step is a whole lattice constant away.
                             let nb_pos = site_position(
                                 cell,
