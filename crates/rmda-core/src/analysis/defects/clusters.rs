@@ -161,7 +161,16 @@ pub fn cluster(
         let mut k = 16;
         loop {
             index.knn(i, pts[i], k, &mut s, &mut nb);
-            if nb.len() < k || nb.last().map_or(true, |e| e.2 > c2) || k >= 64 {
+            if nb.len() < k || nb.last().map_or(true, |e| e.2 > c2) {
+                break;
+            }
+            if k >= crate::neighbor::knn::MAX_K {
+                // More points within the cutoff than the k-nearest search
+                // returns (a dense defect cloud): the whole ball, uncapped.
+                // `within_point` keeps `d2 < r2`, so the radius is nudged up
+                // for the `<=` below.
+                index.within_point(pts[i], c2.sqrt() * (1.0 + 1e-12), &mut nb);
+                nb.retain(|e| e.0 as usize != i);
                 break;
             }
             k *= 2;
@@ -338,6 +347,30 @@ pub fn attach_antisites(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two dense clouds within the cutoff of each other are one cluster
+    /// even when every defect has more than the k-nearest search's 64
+    /// neighbours in its own cloud.
+    #[test]
+    fn dense_clouds_within_the_cutoff_join() {
+        let cell = UnitCell::orthorhombic(20.0, 20.0, 20.0);
+        let mut v = Vec::new();
+        let mut s = 3u64;
+        let mut next = || {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (s >> 11) as f64 / (1u64 << 53) as f64 * 0.05
+        };
+        for c in [5.0, 5.95] {
+            for _ in 0..70 {
+                v.push([c + next(), 5.0 + next(), 5.0 + next()]);
+            }
+        }
+        let g = vec![0; v.len()];
+        let c = cluster(&cell, &v, &g, &[], &[], &Cutoff::Uniform(1.0), &Par::new(2)).unwrap();
+        assert_eq!(c.clusters.len(), 1);
+    }
 
     #[test]
     fn neighbours_join_and_far_defects_stay_apart_across_the_boundary() {

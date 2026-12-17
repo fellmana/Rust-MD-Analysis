@@ -94,8 +94,8 @@ pub struct CensusInput<'a> {
     pub types: Option<&'a [i32]>,
     /// With [`DefectsConfig::resolve_ambiguous`](super::DefectsConfig):
     /// a grain atom's neighbours (grain atom, bond vector to it), for atoms
-    /// whose nearest site is ambiguous. `None`: pure nearest-site
-    /// assignment (Wigner–Seitz, OVITO's), the default.
+    /// whose nearest site is ambiguous (always under `auto` and `periodic`).
+    /// `None`: pure nearest-site assignment (Wigner–Seitz, OVITO's).
     pub neighbours: Option<&'a Neighbours<'a>>,
 }
 

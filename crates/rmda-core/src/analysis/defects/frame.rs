@@ -4,10 +4,11 @@
 //!
 //! This is the per-frame glue `rmda defects` (single file and series) and the
 //! Python `rmda.defects` share, so the two surfaces run one code path rather
-//! than two copies kept equal by a parity test (design §22). It prints
-//! nothing: what the CLI reports while a frame runs (dHCP relabelling, the
-//! segmentation summary, the grain count after splitting) goes through a
-//! [`FrameObserver`], whose default methods do nothing.
+//! than two copies kept equal by a parity test (design §22). What the CLI
+//! reports while a frame runs (dHCP relabelling, the segmentation summary,
+//! the grain count after splitting) goes through a [`FrameObserver`], whose
+//! default methods do nothing; the census's own per-grain notes (a fallback,
+//! a bend, an absorbed island) are printed to stderr as they happen.
 
 use crate::analysis::defects::antisite;
 use crate::analysis::defects::clusters::{self, Clusters};

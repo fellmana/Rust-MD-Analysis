@@ -15,9 +15,12 @@
 //! fraction) decide whether a grain's counts are reported. Every metric is
 //! reported either way, so a failing gate is visible in the output.
 //!
-//! The global reference is a single affine lattice per grain; grains that
-//! are not homogeneously strained go to the patch-local reference
-//! ([`patch`], design §16.3c) or the local census (design §16.3d).
+//! The global reference is a single affine lattice per grain. Under `auto`,
+//! a grain that is the whole periodic box is first counted against that one
+//! lattice as `periodic` counts it; a grain the global lattice drifts from
+//! is counted against a lattice bent with it ([`curved`]) when one follows
+//! it, else the patch-local reference ([`patch`], design §16.3c); a grain
+//! none of these counts goes to the local census (design §16.3d).
 
 pub mod antisite;
 pub mod census;
@@ -62,7 +65,7 @@ pub(crate) fn place_key(cell: &UnitCell, x: Coord3) -> [u64; 3] {
 
 /// About `want` of `items` (all of them when there are no more), chosen and
 /// ordered by position alone: an item is kept when a hash of its position
-/// falls in one of `len / want` classes, and the kept ones are sorted by
+/// falls in one class out of `len / want`, and the kept ones are sorted by
 /// [`place_key`]. A fit on them, sums included, is then the same whatever
 /// the order of atoms in the file; a stride over that order was not.
 pub(crate) fn place_sample<T: Copy>(
@@ -137,7 +140,8 @@ pub struct DefectsConfig {
     pub local_merge: LocalMerge,
     /// Global and patch censuses: an atom farther than 0.3 bonds from its
     /// nearest site takes the site its neighbours point to, as the local
-    /// census's regions do. Off (the default), every atom goes to its
+    /// census's regions do. `auto` and `periodic` always resolve; under
+    /// `global` and `patch`, off (the default) puts every atom on its
     /// nearest site: Wigner–Seitz, as OVITO counts, which puts spurious
     /// Frenkel pairs inside large loops (13-41 per a/2<111> loop in W),
     /// where the crystal is displaced by nearly b/2 from the lattice.
@@ -166,9 +170,14 @@ pub enum ReferenceMode {
     Global,
     /// Patch-local lattices sharing one index space.
     Patch,
-    /// Global, falling back to patches when the global fit fails the
-    /// displacement gates on a grain at least three patches across, and to
-    /// [`ReferenceMode::Local`] when neither counts the grain.
+    /// A grain that is the whole periodic box first as
+    /// [`ReferenceMode::Periodic`]. Otherwise global, unless the grain's
+    /// lattice drifts from its local lattices by more than
+    /// `max_lattice_drift`: then a lattice bent with the grain when one
+    /// follows it, else patches on a grain at least three patches across.
+    /// A grain none of these counts (refused by a gate, a fit failure, a
+    /// phase split) goes to [`ReferenceMode::Local`]. Ambiguous atoms are
+    /// resolved from their neighbours throughout.
     Auto,
     /// No lattice for the whole grain: each atom off the grain's lattice is
     /// placed by a lattice fitted to the lattice atoms around it (§16.3d).
@@ -265,7 +274,8 @@ pub struct GrainReport {
     pub rms_displacement: f64,
     pub offlattice_fraction: f64,
     pub domain_converged: bool,
-    /// `"global"`, `"patch"`, `"local"`, `"periodic"` or `"explicit"`.
+    /// `"global"`, `"bent"`, `"patch"`, `"local"`, `"periodic"` or
+    /// `"explicit"`.
     pub reference: &'static str,
     /// Patches (all, and fitted rather than inherited); 1/1 for global, and
     /// meaningless for local.
@@ -294,7 +304,8 @@ pub struct GrainReport {
     pub interior: ClassCount,
     pub boundary: ClassCount,
     /// Antisites, when asked for and the reference can tell sublattices
-    /// (explicit, global, patch, local); `None` otherwise.
+    /// (explicit, global, bent, patch, periodic, local) in a grain with
+    /// chemical order or a host species; `None` otherwise.
     /// Meaningful only when `status == Measured`.
     pub antisites: Option<GrainAntisites>,
 }
@@ -536,6 +547,14 @@ pub fn run_typed(
         return Err(crate::error::Error::invalid(
             "defects: types do not match the atoms",
         ));
+    }
+    if grain_of.len() != positions.len() || ptm.len() != positions.len() {
+        return Err(crate::error::Error::invalid(format!(
+            "defects: {} atoms, but {} grain labels and {} PTM results",
+            positions.len(),
+            grain_of.len(),
+            ptm.len()
+        )));
     }
     let n = positions.len();
     let index = {
@@ -1549,12 +1568,13 @@ fn one_grain(
             } else if let (true, Some(p)) = (drifts, periodic) {
                 let pd = p.drift;
                 let mut b = curved::CurvedLattice::new(lat.clone(), p);
-                let stride = (crystalline_local.len() / 20_000).max(1);
-                let sample: Vec<Coord3> = crystalline_local
-                    .iter()
-                    .step_by(stride)
-                    .map(|&k| local[k as usize])
-                    .collect();
+                // Chosen by position, so the origin does not follow the
+                // file's atom order.
+                let sample: Vec<Coord3> =
+                    place_sample(cell, crystalline_local, |k| local[k as usize], 20_000)
+                        .into_iter()
+                        .map(|k| local[k as usize])
+                        .collect();
                 b.fit_origin(&sample);
                 let off = misfit(&b, &local, crystalline_local, patch_size, rep.bond);
                 rep.far_fraction = off.far;

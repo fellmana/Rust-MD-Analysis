@@ -13,8 +13,8 @@
 //! both voxels or in neither). Periodic wrapping stays index arithmetic on the
 //! global lattice, which every patch shares the box commensurability of.
 //!
-//! **Phase continuity.** Patches are visited breadth-first from the best-fitted
-//! one. Each new patch fits `T_p` on its own neighbour vectors, then takes the
+//! **Phase continuity.** Patches are visited breadth-first from the one with
+//! the most fit atoms. Each new patch fits `T_p` on its own neighbour vectors, then takes the
 //! origin that makes its labels agree with its already-placed neighbour on the
 //! atoms nearest to that neighbour. The fraction of those atoms whose label
 //! the two patches agree on is reported as the phase agreement.
@@ -482,7 +482,8 @@ pub struct Deformation {
     /// the rest is dislocation density, which no displacement field holds).
     pub g: [[[f64; 3]; 3]; 3],
     /// Largest displacement of the field `(F₀ − I) r + ½ G r r` over the
-    /// voxels, in first-neighbour distances: how far one lattice is from
+    /// voxels, in first-neighbour distances, with `G` unsymmetrised (so
+    /// incompatible bending counts too): how far one lattice is from
     /// describing the grain.
     pub drift: f64,
     /// As `drift`, of the bend alone (the `G` term, unsymmetrised): what is

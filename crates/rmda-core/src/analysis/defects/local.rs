@@ -173,7 +173,10 @@ impl std::hash::Hasher for Fx {
 const K_FRAME: usize = 40;
 /// Fewer lattice atoms than this among them, and the atom is unresolved.
 const MIN_FRAME: usize = 4;
-/// Seeds tried for the origin: the nearest lattice atoms.
+/// Seeds tried for the origin: the first lattice atoms of the frame. For an
+/// atom's own k-nearest frame those are its nearest; for a region's band they
+/// are in cell-list order, not by distance (sorting the band innermost first
+/// was tried and fitted a merged grain worse).
 const SEEDS: usize = 4;
 /// A lattice atom is on the local lattice within this, in bonds.
 const INLIER: f64 = 0.3;
@@ -1983,8 +1986,21 @@ fn residual(t: &Mat3, ti: &Mat3, basis: &[Coord3], o: Coord3, e: Coord3) -> Coor
 /// and the vector from `e` to it.
 #[inline]
 fn nearest_site(t: &Mat3, ti: &Mat3, basis: &[Coord3], o: Coord3, e: Coord3) -> (u8, Coord3) {
+    let (k, d, _) = nearest_site_frac(t, ti, basis, o, e);
+    (k, d)
+}
+
+/// [`nearest_site`] with the site's lattice coordinates `n + b_k` (the site
+/// is `o + T(n + b_k)`), exact rather than read back through `T⁻¹`.
+fn nearest_site_frac(
+    t: &Mat3,
+    ti: &Mat3,
+    basis: &[Coord3],
+    o: Coord3,
+    e: Coord3,
+) -> (u8, Coord3, Coord3) {
     let u = ti.mul_v([e[0] - o[0], e[1] - o[1], e[2] - o[2]]);
-    let mut best = (0u8, [0.0; 3], f64::INFINITY);
+    let mut best = (0u8, [0.0; 3], f64::INFINITY, [0.0; 3]);
     for (k, b) in basis.iter().enumerate() {
         let n = [
             (u[0] - b[0]).round() + b[0],
@@ -1995,10 +2011,10 @@ fn nearest_site(t: &Mat3, ti: &Mat3, basis: &[Coord3], o: Coord3, e: Coord3) -> 
         let d = [o[0] + p[0] - e[0], o[1] + p[1] - e[1], o[2] + p[2] - e[2]];
         let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
         if d2 < best.2 {
-            best = (k as u8, d, d2);
+            best = (k as u8, d, d2, n);
         }
     }
-    (best.0, best.1)
+    (best.0, best.1, best.3)
 }
 
 /// Lattice atoms of `frame` within the inlier distance of a site of the
@@ -2042,12 +2058,10 @@ fn affine(
 ) -> Option<(Mat3, Coord3)> {
     let mut pts: Vec<(Coord3, Coord3)> = Vec::with_capacity(frame.len());
     for e in frame {
-        let (_, d) = nearest_site(t, ti, basis, o, *e);
+        let (_, d, f) = nearest_site_frac(t, ti, basis, o, *e);
         if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] >= inlier2 {
             continue;
         }
-        let s = [e[0] + d[0] - o[0], e[1] + d[1] - o[1], e[2] + d[2] - o[2]];
-        let f = ti.mul_v(s).map(|x| (x * 2.0 * 3.0).round() / 6.0);
         pts.push((*e, f));
     }
     if pts.len() < 3 * MIN_FRAME {
@@ -3612,4 +3626,67 @@ fn region(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::defects::lattice::Motif;
+    use crate::analysis::ptm::structure;
+
+    /// `affine` refits a lattice to atoms on its sites exactly, for every
+    /// motif the local reference uses: the sites' lattice coordinates are
+    /// taken as they are, not rounded (DHCP's layers sit at z = 1/4, 3/4).
+    #[test]
+    fn affine_recovers_the_lattice_of_every_motif() {
+        for code in [
+            structure::FCC,
+            structure::BCC,
+            structure::HCP,
+            structure::DHCP,
+        ] {
+            let m = Motif::for_structure(code).unwrap();
+            let a = 3.1;
+            let mut truth = m.cell;
+            for r in truth.m.iter_mut() {
+                for x in r.iter_mut() {
+                    *x *= a;
+                }
+            }
+            let o = [0.4, -0.2, 0.3];
+            let mut frame = Vec::new();
+            for i in -2..=2 {
+                for j in -2..=2 {
+                    for k in -1..=1 {
+                        for b in &m.basis {
+                            let p =
+                                truth.mul_v([i as f64 + b[0], j as f64 + b[1], k as f64 + b[2]]);
+                            frame.push([o[0] + p[0], o[1] + p[1], o[2] + p[2]]);
+                        }
+                    }
+                }
+            }
+            // Start 1 % off in scale, as a fit refines a seed lattice.
+            let mut t = truth;
+            for r in t.m.iter_mut() {
+                for x in r.iter_mut() {
+                    *x *= 1.01;
+                }
+            }
+            let ti = t.inverse().unwrap();
+            let (t2, o2) = affine(&t, &ti, &m.basis, o, &frame, (0.3 * a).powi(2)).unwrap();
+            for r in 0..3 {
+                for c in 0..3 {
+                    assert!(
+                        (t2.m[r][c] - truth.m[r][c]).abs() < 1e-9,
+                        "{}: {:?} vs {:?}",
+                        m.name,
+                        t2.m,
+                        truth.m
+                    );
+                }
+                assert!((o2[r] - o[r]).abs() < 1e-9, "{}: origin {o2:?}", m.name);
+            }
+        }
+    }
 }

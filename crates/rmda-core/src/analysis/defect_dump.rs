@@ -226,7 +226,9 @@ pub struct DefectDumpReport {
     /// Atoms on over-occupied sites. Greater than the excess-atom count whenever a
     /// site holds three or more atoms; see the module docs.
     pub interstitial_atoms: usize,
-    /// `sum(max(occupancy - 1, 0))`, the tally's interstitial count.
+    /// `sum(max(occupancy - 1, 0))` over the lattice sites. Under `rmda ws --self` the
+    /// `ws_interstitials` scalar also counts the atoms off the fitted lattice (site −1),
+    /// which neither this count nor `interstitials.xyz` holds, so it can be larger.
     pub excess_atoms: usize,
     pub files: Vec<DumpFile>,
 }

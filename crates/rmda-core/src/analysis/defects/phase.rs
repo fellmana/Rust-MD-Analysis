@@ -53,8 +53,10 @@ pub fn off_phase_piece(
             let mut nb = Vec::new();
             for &k in &lattice_atoms[a..b] {
                 neighbours(k as usize, &mut nb);
+                // Both directions: `neighbours` is a k-nearest list, not
+                // symmetric, so `j > k` would drop a bond only `j` lists.
                 for &(j, _) in &nb {
-                    if j > k as usize && is_lat[j] {
+                    if j != k as usize && is_lat[j] {
                         out.push((k, j as u32));
                     }
                 }
