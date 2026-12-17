@@ -52,7 +52,7 @@ pub struct SiteLattice {
     dims: [usize; 3],
     /// Conventional-cell basis, fractional.
     basis: Vec<Coord3>,
-    /// Conventional-cell h-matrix (rows).
+    /// Conventional-cell h-matrix (lattice vectors as columns).
     h: Mat3,
     /// `h⁻¹`, cached. Sites are assigned per atom, so inverting per atom would be
     /// a 3×3 Cramer solve in the hot loop for no reason.
@@ -793,7 +793,7 @@ mod tests {
     /// lattice, so the in-box count is allowed to exceed `due` by a boundary
     /// shell, but it must never fall short of it.
     #[test]
-    fn a_rotated_lattice_is_not_covered_by_the_box() {
+    fn a_rotated_lattice_still_covers_the_box() {
         let a = 3.615;
         let cells = 5;
         let len = cells as f64 * a;

@@ -1,8 +1,8 @@
 //! Lattice registry (design §11.1).
 //!
 //! Provides polymorphic lattice definitions (FCC/BCC/HCP/DHCP/SC/DIA)
-//! so a polycrystalline pipeline can mix structures. Also hosts the shared
-//! structure-type codes used by CNA/PTM/grains.
+//! so a polycrystalline pipeline can mix structures. Also hosts a set of
+//! structure-type codes (CNA, PTM and grains keep their own).
 
 use crate::cell::{Coord3, Mat3, UnitCell};
 
@@ -150,10 +150,9 @@ impl LatticeRegistry {
 /// `rmda ws --lattice` and the Python `ws(lattice=..., nn_distance=...)` both
 /// take a nearest-neighbour distance and have to turn it into a conventional
 /// parameter. One table here means the two cannot drift apart, and one place
-/// means one round trip can check it: only SC has
-/// nearest-neighbour distance equal to its parameter, FCC's conventional cell is
-/// `nn·√2` across, HCP's `a` *is* the nearest-neighbour distance, DIA's is
-/// `a√3/4`.
+/// means one round trip can check it: SC's and HCP's parameter `a` is the
+/// nearest-neighbour distance, FCC's conventional cell is `nn·√2` across,
+/// BCC's nearest-neighbour distance is `a√3/2` and DIA's `a√3/4`.
 ///
 /// [`fit::nn_distance`] inverts this. The round trip below is what catches a
 /// wrong factor: it gives every site the wrong spacing while the defect *counts*

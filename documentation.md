@@ -2570,6 +2570,9 @@ voids on `ws`'s single lattice.
 **Method B** (`--experimental`, §2.7): the φ-field volume. The quadratic
 extrapolation passes the pure-W gate only at 0 K; `--thermal-window` passes it
 with 0.03–0.06 Å of thermal noise (§2.7.1). The flag stays a real gate.
+It needs a Bravais lattice (fcc, bcc, sc): every atom gets site 0's
+Wigner–Seitz cell, which is wrong on hcp, dhcp and diamond, so those are
+refused.
 
 A worked example on a synthetic FCC block with a three-cell crater:
 
@@ -2605,7 +2608,7 @@ measures the sample's nearest-neighbour distance and warns past 10 % drift.
 | `--epsilon E` | count `φ > 1 + E`; default 0.01 |
 | `--epsilons E1,E2,E3,…` | measure at each and extrapolate to `φ = 1`; needs ≥ 3 distinct values |
 | `--strain` | fit the roto-strain field `T(x)` (§2.7) and evaluate φ through it |
-| `--strain-spacing`, `--strain-sigma` | mesh and Gaussian width for `--strain` |
+| `--strain-spacing`, `--strain-sigma` | mesh and Gaussian width (also the neighbour cutoff) for `--strain` |
 | `--excess` | report the excess over the reference frame's field (needs `--reference`); with one ε (no `--epsilons`) the measurement itself |
 | `--thermal-window` | measure 7 thresholds above the frame's largest face gap and extrapolate `V^(1/3)` to `φ = 1` (§2.7.1); not with `--epsilons`, `--excess`, `--strain` |
 
@@ -3201,7 +3204,7 @@ acts only between frames.
 |---|---|---|
 | `read(path_or_atoms)` | — | the first frame of a file, or an ASE `Atoms`; no frame window, no `--cell`/`--skip-columns` (every column is read) |
 | `iread(path_or_atoms_or_iterable)` | — | a streaming iterator: over a file's frames, over an iterable of `Atoms` (`ase.io.iread(...)`), or the one frame of an `Atoms` |
-| `from_ase(atoms)`, `to_ase(frame)` | — | explicit conversion. `from_ase` takes ids from `atoms.arrays["id"]` (else 1..N; duplicates are refused) and every other numeric array as an input column. `to_ase` maps type labels to atomic numbers where they are elements, keeps a non-zero origin in `atoms.info["cell_origin"]`, writes ids other than 1..N to `arrays["id"]`, puts every input column and attached property in `atoms.arrays`, and, when a type name is no element, stores the type ids in `arrays["type"]` and the names in `info["type_names"]`, which `from_ase` reads back |
+| `from_ase(atoms)`, `to_ase(frame)` | — | explicit conversion. `from_ase` takes ids from `atoms.arrays["id"]` (else 1..N; duplicates are refused) and every other numeric array as an input column. `to_ase` maps type labels to atomic numbers where they are elements, keeps a non-zero origin in `atoms.info["cell_origin"]`, writes ids other than 1..N to `arrays["id"]`, puts every input column and attached property in `atoms.arrays`, and, when a type name is no element or the atomic numbers alone would not give the same type ids back (two types of one element; types not in the alphabetical order of their symbols, which is how `from_ase` numbers them), stores the type ids in `arrays["type"]` and the names in `info["type_names"]`, which `from_ase` reads back |
 | `Frame.from_arrays(positions, cell=None, *, pbc=None, origin=None, types=None, type_names=None, ids=None, properties=None)` | — | a frame from arrays, checked as a file read is checked (finite coordinates, a box with volume, unique ids, types ≥ 1). `cell` has one vector per row; `None` is the inferred, non-periodic box of a cell-less file; `pbc` defaults to all periodic. `types` are integer type ids (named by `type_names`, a list or a `{type: name}` dict) or names (coded 1.. in sorted order, as the extended-XYZ reader does); `None` makes every atom type 1. `properties` are input columns `{name: (N,) or (N, c) array}` |
 | `Frame.columns`, `Frame.pbc`, `Frame.origin`, `Frame.type_names` | — | the input columns (a file's extra columns, `properties=`, an `Atoms`' extra arrays: what `grain_column=` and region expressions read), periodicity, cell origin, and `type_names[t - 1]`, the name of type `t` |
 | `f[name]`, `f[name] = array`, `name in f` | — | `f[name]` is an attached property, else the input column of that name, as a typed copy. Assigning attaches a numeric `(N,)` or `(N, c)` column (its kind kept: bool, integer, float32, float64), which `grain_column=`, `f.write` and `to_ase` then see |

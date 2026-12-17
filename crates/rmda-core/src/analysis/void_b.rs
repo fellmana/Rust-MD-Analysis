@@ -61,10 +61,10 @@
 //! rather than to the field.
 //!
 //! The consequence for the estimator is not a tuning problem. Extrapolating `V(ε)` back to
-//! ε = 0 does not remove the shell, because the shell really is there at φ = 1: a linear fit
-//! through the two smallest thresholds returns ~1800 Å³ and a quadratic through three returns
-//! ~1450 Å³, both of which are extrapolations of a curve whose value at 0 is genuinely
-//! ~1900 Å³. See [`extrapolate_to_phi_one`] on why a line through ≥2 ε values is not usable,
+//! ε = 0 does not remove the shell, because the shell really is there at φ = 1: on the
+//! series in [`ExtrapolatedVoid`] a line through the two smallest thresholds returns 1798 Å³
+//! and a quadratic through all four ~1670 Å³, both extrapolations of a curve whose value at 0
+//! is genuinely ~1900 Å³ (different runs on the fixture, so the series differ slightly). See [`extrapolate_to_phi_one`] on why a line through ≥2 ε values is not usable,
 //! and [`extrapolate_shell_free`] for the window above the shell.
 //!
 //! So what this module *is* good for, and what the tests below pin down, is:
@@ -117,6 +117,31 @@ const SEARCH_RANGE: i64 = 2;
 pub fn face_normals(pc: &PrimitiveCell) -> Result<Vec<Coord3>> {
     if pc.basis.is_empty() {
         return Err(Error::invalid("primitive cell has no basis atoms"));
+    }
+    // The field gives every atom site 0's cell. That is right only when every
+    // site is a lattice translation of site 0 (fcc, bcc, sc, even given as a
+    // conventional cell). On hcp, dhcp or diamond the other sites' cells are
+    // turned or mirrored, so the field would be wrong at every one of them.
+    let b0 = pc.basis[0];
+    let is_translation = |t: Coord3| {
+        pc.basis.iter().all(|bk| {
+            pc.basis.iter().any(|bl| {
+                (0..3).all(|a| {
+                    let d = bk[a] + t[a] - bl[a];
+                    (d - d.round()).abs() < 1e-6
+                })
+            })
+        })
+    };
+    if !pc
+        .basis
+        .iter()
+        .all(|bj| is_translation([bj[0] - b0[0], bj[1] - b0[1], bj[2] - b0[2]]))
+    {
+        return Err(Error::invalid(
+            "method B needs a Bravais lattice (fcc, bcc, sc): on this one the sites' \
+             Wigner-Seitz cells differ",
+        ));
     }
     let mut vecs: Vec<Coord3> = Vec::new();
     for m in -SEARCH_RANGE..=SEARCH_RANGE {
@@ -237,7 +262,7 @@ pub struct PhiField<'a> {
     list: CellList<'a>,
     radius: f64,
     /// The largest ε whose `φ > 1 + ε` decision the radius is exact for:
-    /// `radius / (R · inflate) − 1`, `R` the circumradius and `inflate` the strain's `1 + max|T − I|`.
+    /// `radius / (R · inflate) − 1`, `R` the circumradius and `inflate` the strain's `1 + ‖T − I‖`.
     max_epsilon: f64,
     /// The local affine map (roto-strain field), or `None` for the rigid field.
     ///
@@ -287,7 +312,7 @@ impl<'a> PhiField<'a> {
         let normals = face_normals(pc)?;
         let inflate = strain
             .as_ref()
-            .map_or(1.0, |s| 1.0 + s.max_deviation_from_identity());
+            .map_or(1.0, |s| 1.0 + s.max_stretch_from_identity());
         let max_epsilon = radius / (circumradius(&normals)? * inflate) - 1.0;
         Ok(Self {
             normals,
@@ -321,7 +346,7 @@ impl<'a> PhiField<'a> {
 
     /// As [`PhiField::for_threshold`], with the roto-strain field.
     ///
-    /// The radius is inflated by `1 + max|T − I|` because a deformed cell can be *larger* than the
+    /// The radius is inflated by `1 + ‖T − I‖` (Frobenius, the largest over the nodes) because a deformed cell can be *larger* than the
     /// ideal one, and the `R(1+ε)` argument only bounds the ideal cell. Without that, a strained
     /// field silently drops the atoms that hold down the outermost points of the enlarged cells —
     /// the field's `is_void` decision then turns on atoms that were never searched.
@@ -336,7 +361,7 @@ impl<'a> PhiField<'a> {
         let circum = circumradius(&normals)?;
         let inflate = strain
             .as_ref()
-            .map_or(1.0, |s| 1.0 + s.max_deviation_from_identity());
+            .map_or(1.0, |s| 1.0 + s.max_stretch_from_identity());
         // A little slack above R(1+ε) so that a point just outside the threshold cannot be
         // starved by floating-point disagreement between the two computations of the same
         // distance. One part in 10^6 is far below any physical tolerance and far above the
@@ -660,8 +685,9 @@ pub fn estimate_void_volume(
 /// The shape is quadratic because it is a surface integral: `{φ > 1+ε}` erodes a shell of
 /// roughly uniform thickness off the void boundary as ε rises, so `V` falls like `(1+ε)³`
 /// locally, which is quadratic to second order in ε about 0. Fitting `V = a + bε + cε²` and
-/// taking the constant term therefore extrapolates a *curve* with a curve, and on the fixture
-/// above it returns a small negative number rather than 1798 Å³.
+/// taking the constant term therefore extrapolates a *curve* with a curve. It is less wrong
+/// than the line but not right: on the series above it returns ~1670 Å³ rather than 1798 Å³,
+/// because the shell is really there at φ = 1 (see the module docs).
 ///
 /// Three or more distinct `epsilons` are required for a quadratic. With two there is no
 /// curvature to fit and the answer silently degenerates to the linear prescription, with the
@@ -689,7 +715,8 @@ impl ExtrapolatedVoid {
     /// The estimate as `1 ± se` in Å³.
     pub fn summary(&self) -> String {
         format!(
-            "{:.4} +/- {:.4} A^3 (quadratic extrapolation to phi = 1 from {} thresholds,              residual {:.4} A^3)",
+            "{:.4} +/- {:.4} A^3 (quadratic extrapolation to phi = 1 from {} thresholds, \
+             residual {:.4} A^3)",
             self.volume_at_one,
             self.standard_error,
             self.measurements.len(),
@@ -1146,23 +1173,21 @@ pub fn extrapolate_shell_free(
     })
 }
 
-/// The least-squares weights of the constant term of the quadratic fit, i.e. the first row of
-/// `(XᵀX)⁻¹Xᵀ`.
-///
-/// Computed by solving `XᵀX w = Xᵀ 1`, which is the same 3×3 solve the fit uses, so the error
-/// propagation cannot drift away from the fit it is describing.
+/// Weight of each measurement in the fitted constant term: `a = Σ wᵢ Vᵢ`,
+/// with `wᵢ = e₁ᵀ (XᵀX)⁻¹ xᵢ` and `xᵢ = [1, εᵢ, εᵢ²]`, so the standard error of
+/// `a` is `√Σ (wᵢ σᵢ)²`. The same normal matrix the fit used, so the error
+/// propagation cannot drift away from the fit it describes. Empty when the
+/// fit is singular.
 fn variance_weights(epsilons: &[f64]) -> Vec<f64> {
-    // The same normal matrix the fit used; only the right-hand side differs, being the design
-    // matrix applied to a vector of ones — i.e. the column sums of Xᵀ. Sharing the matrix
-    // means the error propagation cannot drift away from the fit it describes.
     let (mat, _) = normal_equations(epsilons);
-    let n = epsilons.len() as f64;
-    let rhs = [
-        n,
-        epsilons.iter().sum::<f64>(),
-        epsilons.iter().map(|&e| e * e).sum::<f64>(),
-    ];
-    mat.solve(rhs).unwrap_or([0.0; 3]).to_vec()
+    // `(XᵀX)⁻¹ e₁`: the matrix is symmetric, so this is also its first row.
+    let Ok(r) = mat.solve([1.0, 0.0, 0.0]) else {
+        return Vec::new();
+    };
+    epsilons
+        .iter()
+        .map(|&e| r[0] + r[1] * e + r[2] * e * e)
+        .collect()
 }
 
 /// Least-squares quadratic coefficients `(a, b, c)` of `V = a + bε + cε²` at the given
@@ -1249,6 +1274,21 @@ fn scale(a: Coord3, s: f64) -> Coord3 {
 
 #[cfg(test)]
 mod tests {
+
+    /// The constant term's weights reproduce it: they sum to 1 and cancel
+    /// the linear and quadratic terms, so `Σ wᵢ Vᵢ = a` on any quadratic.
+    #[test]
+    fn constant_term_weights_reproduce_the_intercept() {
+        let eps = [0.01, 0.06, 0.11, 0.16, 0.21, 0.26, 0.31];
+        let w = variance_weights(&eps);
+        assert_eq!(w.len(), eps.len());
+        let m = |k: i32| w.iter().zip(&eps).map(|(w, e)| w * e.powi(k)).sum::<f64>();
+        assert!((m(0) - 1.0).abs() < 1e-9, "{w:?}");
+        assert!(m(1).abs() < 1e-9 && m(2).abs() < 1e-9, "{w:?}");
+        let v: Vec<f64> = eps.iter().map(|e| 5.0 - 3.0 * e + 2.0 * e * e).collect();
+        let a: f64 = w.iter().zip(&v).map(|(w, v)| w * v).sum();
+        assert!((a - 5.0).abs() < 1e-9);
+    }
     use super::*;
     use crate::lattice::fcc::Fcc;
     use crate::lattice::sc::Sc;

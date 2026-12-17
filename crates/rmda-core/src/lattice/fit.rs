@@ -612,8 +612,8 @@ fn site_grid(r: &Ref3, region: &Region) -> Result<SiteGrid> {
             .ok_or_else(|| Error::invalid("lattice enumeration too large"))?;
     }
 
-    // The cell count is a function of the fitted scale, so a badly wrong scale turns
-    // into an enormous but perfectly representable allocation. Refuse rather than
+    // The site count (cells × basis) is a function of the fitted scale, so a badly
+    // wrong scale turns into an enormous but perfectly representable allocation. Refuse rather than
     // thrash: it means the scale search diverged, not that the region is large.
     const MAX_CELLS: usize = 512 * 1024 * 1024;
     if total > MAX_CELLS {
@@ -720,7 +720,7 @@ pub struct SiteAssignment {
 /// nothing.
 #[derive(Debug, Clone)]
 pub struct InRegionSites {
-    /// Fitted reference cell, rows are lattice vectors.
+    /// Fitted reference cell, lattice vectors as columns (`lattice` convention).
     h: Mat3,
     /// Absolute origin of fractional (0,0,0).
     origin: Coord3,
@@ -1068,8 +1068,8 @@ fn finish(
 ) -> SiteAssignment {
     let (vacancies, interstitial_sites, interstitials) = counts;
     // Enumeration order, so the index is usable directly: a site index is
-    // `((i - i0[0]) * stride[0] + (j - i0[1])) * stride[1] + (k - i0[2])) * n_basis + bi`
-    // and the strides are exactly `dims[1] * dims[2] * n_basis` and so on. Deriving the
+    // `((i' * dims[1] + j') * dims[2] + k') * n_basis + bi`, with `i' = i - i0[0]` and
+    // so on (row-major, basis fastest; `void::strides`). Deriving the
     // empty list here is the last moment the grid is in hand.
     let empty_sites = occupancy
         .iter()
@@ -1150,8 +1150,8 @@ pub struct FitOptions {
     pub angle_step: f64,
     /// Maximum outer rounds of the orientation descent.
     pub max_rounds: usize,
-    /// Smallest descent step; the step halves on every unproductive round and the
-    /// descent stops once it falls below this.
+    /// Smallest descent step; the step halves after every round and the descent
+    /// stops once it falls below this.
     pub angle_tol: f64,
     /// How far an atom may sit from a lattice point and still count as on it.
     ///
@@ -1462,10 +1462,27 @@ pub fn fit_region(
     //
     // Translating by a basis offset is enough to reach every gauge that matters, and
     // `basis[0]` is the origin itself for every prototype here, so the unshifted
-    // candidate is always among them.
+    // candidate is always among them. Only an offset that maps the basis onto itself
+    // is a translation of the lattice: HCP's and diamond's other sites are not, and
+    // shifting by one would move every site.
+    let basis = cur.pc.basis.clone();
+    let is_translation = |t: Coord3| {
+        basis.iter().all(|bk| {
+            basis.iter().any(|bl| {
+                (0..3).all(|a| {
+                    let d = bk[a] + t[a] - bl[a];
+                    (d - d.round()).abs() < 1e-6
+                })
+            })
+        })
+    };
     let mut dims = region_of(cell, &Ref3::of(&cur)?, positions)?.dims();
     let mut best_vol: usize = dims.iter().product();
-    for b in 0..cur.pc.basis.len() {
+    for b in 0..basis.len() {
+        let t = sub(basis[b], basis[0]);
+        if !is_translation(t) {
+            continue;
+        }
         let base = Ref3::of(&cur)?;
         let cand = Candidate {
             pc: cur.pc.clone(),
@@ -1828,11 +1845,10 @@ fn scale_rows(pc: &PrimitiveCell, s: f64) -> PrimitiveCell {
     )
 }
 
-/// Rotate a candidate about the box's lower corner.
+/// Rotate a candidate about `lo` (the caller passes the centre of the atoms' span).
 ///
-/// About `lo` rather than the global origin, because that is the point the region
-/// is actually attached to; rotating about `(0,0,0)` would swing a lattice in a
-/// box that does not touch the origin.
+/// About a point of the region rather than the global origin: rotating about
+/// `(0,0,0)` would swing a lattice in a box that does not touch the origin.
 fn rotate_about(c: &Candidate, lo: Coord3, r: &Mat3) -> Candidate {
     Candidate {
         pc: PrimitiveCell::new(mul_mat(r, &c.pc.h), c.pc.basis.clone()),
@@ -1840,7 +1856,7 @@ fn rotate_about(c: &Candidate, lo: Coord3, r: &Mat3) -> Candidate {
     }
 }
 
-/// Origins spanning the fractional cell, anchored at the box corner.
+/// Origins spanning the fractional cell, anchored at the candidate's own origin.
 ///
 /// The offsets are in lattice coordinates, so `origin_grid: 1` reproduces the
 /// input's origin exactly and larger values explore the cell.

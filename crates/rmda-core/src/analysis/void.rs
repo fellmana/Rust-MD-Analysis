@@ -1,4 +1,6 @@
-//! Void detection, method A (design §17.1).
+//! Void detection over `rmda ws --self`'s fitted site region: the empty-site
+//! clusters `rmda ws` reports (`ws_voids`). Not `rmda void`, whose census is
+//! `analysis::defects::voids` (design §17.1).
 //!
 //! A void is a connected run of empty lattice sites. The reference comes from the
 //! self-built Wigner–Seitz fit (design §16.3, `analysis::ws::WsSelf`), so this needs no
@@ -15,11 +17,11 @@
 //!
 //! Method B -- the roto-strain field `T(x)` and the scalar field `φ(x)` of Mason's
 //! paper -- is not this module: it measures void *volume*, and lives in `void_b.rs`
-//! (`rmda void --experimental`, design §17.2). Method A is the production method.
+//! (`rmda void --experimental`, design §17.2).
 //!
-//! A single empty site at a surface or grain boundary is not a void and is not counted
-//! as one; see [`count_voids`] for the threshold and why it is a declared
-//! parameter rather than a constant.
+//! Whether a single empty site counts as a void is the caller's `min_sites`; see
+//! [`count_voids`] for why it is a declared parameter rather than a constant
+//! (`rmda ws --void-min-sites` defaults to 1, so it does).
 
 use crate::error::Result;
 use crate::lattice::fit::SiteAssignment;
@@ -102,7 +104,9 @@ pub fn default_cutoff(cell: &PrimitiveCell) -> Result<f64> {
 ///
 /// Two empty sites are one void when their lattice points are within `cutoff` of each
 /// other; [`default_cutoff`] is the fitted lattice's own nearest-neighbour distance,
-/// which is the natural choice.
+/// which is the natural choice. Adjacency is taken inside the site region only, not
+/// across a periodic face: a void the boundary cuts counts as two, each with its own
+/// centroid.
 ///
 /// Clusters smaller than `min_sites` are dropped and their sites reported as
 /// isolated. One is the default and is not a physical statement: a *single* vacancy is
@@ -130,9 +134,8 @@ pub fn count_voids(
     let total = dims[0] * dims[1] * dims[2] * n_basis;
 
     // Site index of the basis atom `b` in cell `(i, j, k)`, with `i, j, k` already
-    // offset into the region. This mirrors `SiteGrid::index` in `lattice/fit.rs`; the
-    // enumeration is row-major and basis-fastest, so the strides above reproduce it
-    // exactly.
+    // offset into the region: the numbering `SiteAssignment`'s slots use, row-major
+    // and basis-fastest, which the strides above reproduce exactly.
     let site_index = |i: usize, j: usize, k: usize, b: usize| -> usize {
         i * stride[0] + j * stride[1] + k * stride[2] + b
     };
@@ -388,8 +391,8 @@ mod tests {
 
     #[test]
     fn a_single_vacancy_is_one_site_not_a_cluster() {
-        // Four neighbouring vacancies *are* one cluster; that is the distinction the
-        // whole method rests on, so it is checked on both sides.
+        // One vacancy is one cluster of one site at `min_sites` 1 (four neighbouring
+        // vacancies being one cluster of four is checked elsewhere).
         let (cell, assign) = empty(3.5, 4, &[0]);
         assert_eq!(assign.empty_sites.len(), 1);
         let c = count_voids(&cell, [0.0; 3], &assign, 1, default_cutoff(&cell).unwrap()).unwrap();

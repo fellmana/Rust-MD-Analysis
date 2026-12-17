@@ -432,7 +432,7 @@ pub struct WsSelf {
     lattice: Box<dyn Lattice>,
     options: FitOptions,
     tolerance: Option<f64>,
-    /// Smallest empty-site cluster reported as a void (design §17.1).
+    /// Smallest empty-site cluster reported as a void.
     ///
     /// Not a defect threshold, and unrelated to `tolerance`: that decides whether an
     /// atom sits *on* a site, this decides whether a run of empty sites is a *void*.
@@ -471,7 +471,8 @@ pub struct WsSelfOutcome {
 }
 
 impl WsSelfOutcome {
-    /// Count void clusters: connected runs of empty sites (design §17.1, method A).
+    /// Count void clusters: connected runs of empty sites (`ws_voids`; `rmda void` is
+    /// `analysis::defects::voids`, design §17.1).
     ///
     /// `min_sites` is the smallest cluster to call a void. A value of 1 counts every
     /// empty site, which is a vacancy tally under another name.
@@ -832,8 +833,8 @@ impl Analysis for WsSelf {
                 ("ws_fit_a".to_owned(), res.fit.cell.h.col_norm(0)),
                 ("ws_fit_tolerance".to_owned(), res.fit.tolerance),
                 // Void clusters, which are *not* the vacancy count: one crater of 50
-                // empty cells is one void and fifty vacancies, and the design's method
-                // A is the one that groups them.
+                // empty cells is one void and fifty vacancies, and this count groups
+                // them.
                 ("void_count".to_owned(), voids.n_voids() as f64),
                 ("void_sites".to_owned(), voids.n_void_sites() as f64),
                 (

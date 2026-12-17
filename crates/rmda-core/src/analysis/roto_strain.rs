@@ -50,7 +50,8 @@
 //!
 //! A *uniform* affine deformation — dilation, rotation, shear, or any mix — is exactly representable,
 //! and the deformed cells still tile space, so φ stays `≤ 1` and a defect-free crystal reads as
-//! defect-free. `rotated_lattice_has_no_void` and `dilated_lattice_has_no_void` pin both. That is a
+//! defect-free. `rotated_perfect_lattice_is_not_void_once_strained` and
+//! `uniformly_dilated_lattice_is_not_void_once_strained` pin both. That is a
 //! correctness gain over the rigid field, which reports a rotated perfect lattice as largely void.
 //!
 //! A *non-uniform* deformation is not exactly representable, and the deformed cells stop tiling.
@@ -174,7 +175,7 @@ pub fn match_template(
 ///
 /// `a` is the symmetric `Σ w a aᵀ` and `c` the `Σ w b aᵀ` of one atom's pairs; summing these over
 /// a neighbourhood and solving once gives the same `T = C A⁻¹` as fitting the pairs directly,
-/// because the sum of sums is the sum. Storing them (18 floats) instead of the pairs (24 floats
+/// because the sum of sums is the sum. Storing them (18 floats) instead of the pairs (6 floats
 /// each, 12 pairs for FCC) is what keeps a 256k-atom fit inside a sane memory budget, and it is
 /// the reason the field is built once and then reused.
 #[derive(Debug, Clone, Copy)]
@@ -262,10 +263,13 @@ impl Moments {
 pub struct RotoStrainOptions {
     /// Mesh spacing in Ångström, at the finest pass.
     pub node_spacing: f64,
-    /// Gaussian width in Ångström, at the finest pass. Mason's schedule ends near `a₀`.
+    /// Gaussian width in Ångström, at the finest pass, and also the cutoff: atoms beyond `sigma`
+    /// of a node are not used (weight `e^(−1/2)` ≈ 0.61 there). Mason's schedule ends near `a₀`.
     pub sigma: f64,
     /// Coarse-to-fine passes. Each halves `sigma` and halves the mesh spacing, so the first pass
-    /// sees `sigma · 2^(passes − 1)` Ångström of the crystal and the last sees `sigma`.
+    /// sees `sigma · 2^(passes − 1)` Ångström of the crystal and the last sees `sigma`. The
+    /// passes are independent (a coarse pass does not seed the next) and only the last is kept,
+    /// so the field is the same for any count; more than one pass only costs time.
     pub refine_passes: usize,
     /// Rejection threshold in Ångström, Mason's `a₀/4`. `None` disables rejection.
     pub max_deviation: Option<f64>,
@@ -385,6 +389,7 @@ impl RotoStrainField {
 
         // Coarse to fine. Each pass halves both the width and the spacing, so the first pass
         // averages over the most crystal and the last is the sharpest field the spacing allows.
+        // Only the last is kept: nothing carries over from one pass to the next.
         let mut best: Option<RotoStrainField> = None;
         let passes = opts.refine_passes.max(1);
         for p in 0..passes {
@@ -532,6 +537,24 @@ impl RotoStrainField {
     /// The one number that says whether this fit found anything: a field that is identity
     /// everywhere has measured no deformation, which for a nominal crystal is a failure to detect
     /// rather than a clean result.
+    /// Largest `‖T − I‖` (Frobenius) over the nodes: a bound on how much any
+    /// node's `T` stretches a vector, `|T v| ≤ (1 + ‖T − I‖) |v|`, which the
+    /// largest entry is not (it can be a third of it).
+    pub fn max_stretch_from_identity(&self) -> f64 {
+        let mut worst = 0.0f64;
+        for n in self.nodes.iter() {
+            let mut s = 0.0;
+            for r in 0..3 {
+                for c in 0..3 {
+                    let target = if r == c { 1.0 } else { 0.0 };
+                    s += (n.m[r][c] - target).powi(2);
+                }
+            }
+            worst = worst.max(s.sqrt());
+        }
+        worst
+    }
+
     pub fn max_deviation_from_identity(&self) -> f64 {
         let mut worst = 0.0f64;
         for n in self.nodes.iter() {
@@ -630,14 +653,13 @@ fn pass(
 
 /// Replace unsolved nodes with a copy of the nearest solved one.
 fn fill(field: &mut RotoStrainField) {
-    let snapshot = field.nodes.clone();
-    let solved: Vec<bool> = field.solved.clone();
-    // Breadth-first flood over the 6-connected node lattice: every unsolved node takes the value
-    // of the nearest solved one, and an unsolved component with no solved neighbour anywhere keeps
-    // the identity rather than inventing a strain for it.
+    // Breadth-first flood over the 6-connected node lattice from the solved
+    // nodes: every unsolved node takes the value of the nearest solved one
+    // (ties to the first reached in node order), and with no solved node at
+    // all every node keeps the identity rather than inventing a strain.
     let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
-    for (n, done) in solved.iter().enumerate() {
-        if !*done {
+    for (n, done) in field.solved.iter().enumerate() {
+        if *done {
             queue.push_back(n);
         }
     }
@@ -665,7 +687,7 @@ fn fill(field: &mut RotoStrainField) {
         }
         for m in neigh {
             if !field.solved[m] {
-                field.nodes[m] = snapshot[n];
+                field.nodes[m] = field.nodes[n];
                 field.solved[m] = true;
                 queue.push_back(m);
             }
@@ -794,6 +816,26 @@ mod fixtures {
 
 #[cfg(test)]
 mod tests {
+
+    /// An unsolved node takes the value of the nearest solved one.
+    #[test]
+    fn fill_copies_the_nearest_solved_node() {
+        let mut t = Mat3::identity();
+        t.m[0][0] = 1.1;
+        let mut field = RotoStrainField {
+            nodes: vec![t, Mat3::identity(), Mat3::identity(), Mat3::identity()],
+            dims: [4, 1, 1],
+            spacing: [0.25, 1.0, 1.0],
+            cell: UnitCell::orthorhombic(4.0, 1.0, 1.0),
+            solved: vec![true, false, false, false],
+            n_unsolved: 3,
+            n_atoms: 0,
+            n_pairs: 0,
+            refine_passes: 0,
+        };
+        fill(&mut field);
+        assert!(field.nodes.iter().all(|n| (n.m[0][0] - 1.1).abs() < 1e-12));
+    }
     use super::fixtures::{block_cell, fcc_block, fcc_sites, frac};
     use super::*;
     use crate::lattice::fcc::Fcc;
