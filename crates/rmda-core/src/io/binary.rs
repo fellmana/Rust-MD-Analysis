@@ -326,7 +326,8 @@ pub fn read_next_with(cur: &Cursor, opts: &crate::io::ReadOptions) -> Result<Opt
                             if t < 1 {
                                 return Err(format!("atom type {t} is not a positive integer"));
                             }
-                            s.types[r] = t as u32;
+                            s.types[r] = u32::try_from(t)
+                                .map_err(|_| format!("atom type {t} is larger than 4294967295"))?;
                         }
                         Sink::Pos(d) => v[d] = x,
                         Sink::Image(d) => img[d] = int()?,

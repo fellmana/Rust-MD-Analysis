@@ -711,7 +711,7 @@ fn parse_atoms(
             return None;
         }
         s.ids[r] = id;
-        s.types[r] = t as u32;
+        s.types[r] = u32::try_from(t).ok()?;
         if images && !skip_images {
             s.images[r] = pack_image(img[0], img[1], img[2]);
         }
@@ -764,7 +764,8 @@ fn parse_atoms(
                                     ));
                                 }
                             }
-                            s.types[r] = t as u32;
+                            s.types[r] = u32::try_from(t)
+                                .map_err(|_| format!("atom type {t} is larger than 4294967295"))?;
                         }
                         Sink::Pos(d) => {
                             v[d] = next_f64(line, &mut at)
@@ -1539,7 +1540,7 @@ impl DumpPlan {
                 return None;
             }
             s.ids[r] = id;
-            s.types[r] = t as u32;
+            s.types[r] = u32::try_from(t).ok()?;
             s.pos[r] = self.pos.place(v, cell, g2r);
             if !s.images.is_empty() {
                 s.images[r] = pack_image(img[0], img[1], img[2]);
@@ -1577,7 +1578,8 @@ impl DumpPlan {
                         if t < 1 {
                             return Err(format!("atom type {t} is not a positive integer"));
                         }
-                        s.types[r] = t as u32;
+                        s.types[r] = u32::try_from(t)
+                            .map_err(|_| format!("atom type {t} is larger than 4294967295"))?;
                     }
                     Sink::Pos(d) => {
                         v[d] = next_f64(line, &mut at).map_err(|e| {
@@ -1761,16 +1763,30 @@ fn parse_box(cur: &Cursor, line: &[u8]) -> Result<BoxRead> {
         || words
             .iter()
             .any(|w| *w == b"xy" || *w == b"xz" || *w == b"yz");
+    let want = if general {
+        4
+    } else if triclinic {
+        3
+    } else {
+        2
+    };
     let mut nums = [[0.0f64; 4]; 3];
     for slot in nums.iter_mut() {
         let row = cur
             .next_line()
             .ok_or_else(|| parse_error(cur, "truncated box bounds"))?;
         let vals: Vec<&[u8]> = Fields::all(row);
-        if vals.len() < 2 {
-            return Err(parse_error(cur, "box bound line needs >= 2 numbers"));
+        // A missing tilt would read as 0, and a surplus number as nothing.
+        if vals.len() != want {
+            return Err(parse_error(
+                cur,
+                &format!(
+                    "box bound line has {} numbers; this BOX BOUNDS form needs {want}",
+                    vals.len()
+                ),
+            ));
         }
-        for (k, v) in vals.iter().take(4).enumerate() {
+        for (k, v) in vals.iter().enumerate() {
             slot[k] = super::engine::fast_f64(v)
                 .ok_or_else(|| parse_error(cur, "bad box bound number"))?;
         }
@@ -2354,22 +2370,36 @@ pub fn read_next_dump_with(cur: &Cursor, opts: &ReadOptions) -> Result<Option<Fr
             let f = parse_frame_with(cur, opts)?;
             return Ok(Some(f));
         }
+        if !line.iter().all(u8::is_ascii_whitespace) {
+            return Err(stray_line(cur));
+        }
         cur.next_line();
     }
     Ok(None)
+}
+
+/// A non-blank line between dump frames: more atom rows than the frame's
+/// `NUMBER OF ATOMS`, or text that is no dump. Refused rather than skipped,
+/// as the gzip reader refuses it.
+fn stray_line(cur: &Cursor) -> Error {
+    // `line_no` counts the lines consumed; the stray one is the next.
+    Error::at_line(
+        &cur.path,
+        cur.line_no() + 1,
+        "unexpected line between frames (more atom rows than NUMBER OF ATOMS?)",
+    )
 }
 
 /// Step over the dump frame at the cursor: its header is read, its atom rows
 /// are only counted. Returns `(timestep, natoms)`, `None` at EOF.
 pub fn skip_next_dump(cur: &Cursor) -> Result<Option<(i64, usize)>> {
     while let Some(line) = cur.peek_line() {
-        if line.is_empty() {
+        if line.iter().all(u8::is_ascii_whitespace) {
             cur.next_line();
             continue;
         }
         if !line.starts_with(b"ITEM:") {
-            cur.next_line();
-            continue;
+            return Err(stray_line(cur));
         }
         let h = parse_dump_header(cur)?;
         let (len, lines) = crate::io::engine::rows_extent(cur.rest(), h.natoms, RowRule::Every)
@@ -2382,6 +2412,22 @@ pub fn skip_next_dump(cur: &Cursor) -> Result<Option<(i64, usize)>> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A dump with more atom rows than its `NUMBER OF ATOMS` is refused at
+    /// the first extra row, not read with the row dropped.
+    #[test]
+    fn an_extra_atom_row_is_refused() {
+        let text = "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n\
+                    0 10\n0 10\n0 10\nITEM: ATOMS id type x y z\n1 1 1 1 1\n2 1 2 2 2\n";
+        let p = std::env::temp_dir().join(format!("rmda_extra_row_{}.dump", std::process::id()));
+        std::fs::write(&p, text).unwrap();
+        let e = crate::io::read_frames(&p).unwrap_err().to_string();
+        assert!(
+            e.contains("line 11") && e.contains("NUMBER OF ATOMS"),
+            "{e}"
+        );
+        let _ = std::fs::remove_file(p);
+    }
     use super::*;
     use std::path::PathBuf;
 

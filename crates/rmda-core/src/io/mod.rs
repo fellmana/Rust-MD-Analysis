@@ -29,7 +29,7 @@ use crate::data::Frame;
 use crate::error::{Error, Result};
 use std::path::Path;
 
-/// Which input columns a read keeps (design §8.1 `Sink::Skip`).
+/// Which input columns a read keeps (`--skip-columns`, design §8.1).
 ///
 /// A skipped column is stepped over in every row and never allocated, so a
 /// run that does not need, say, velocities pays neither their memory (24
@@ -37,8 +37,10 @@ use std::path::Path;
 /// same way for every format: dump columns (`vx`, `c_pe`, `ix`, ...), the data
 /// file's `Velocities` (`vx vy vz`), trailing image flags (`ix iy iz`) and
 /// per-style columns (`q`, `mol`, ...), and extended-XYZ properties. Naming
-/// any of `ix iy iz` drops the image flags as a whole. Atom ids, types and the
-/// position columns are always read.
+/// any of `ix iy iz` drops the image flags as a whole. Atom types and the
+/// position columns are always read, and so are a LAMMPS file's ids; an
+/// extended-XYZ `id` property is an ordinary column, and skipping it numbers
+/// the atoms 1..N.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadOptions {
     pub skip: Vec<String>,
@@ -98,8 +100,9 @@ impl ReadOptions {
     }
 }
 
-/// Read every frame from a file, dispatching on format detected from the
-/// extension (or sniffed header) exactly as the design §8.1 dispatch table.
+/// Read every frame from a file, dispatching on the format
+/// [`format::guess_format`] detects from the extension (or the sniffed
+/// header).
 pub fn read_frames(path: &Path) -> Result<Vec<Frame>> {
     read_frames_range(path, None, None, 1)
 }

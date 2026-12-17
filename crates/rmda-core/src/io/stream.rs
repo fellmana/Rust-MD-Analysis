@@ -145,13 +145,16 @@ impl GzFrames {
     /// The next frame's bytes and the file line number before its first line,
     /// or `None` at the end of the stream.
     pub fn next_frame(&mut self, fmt: Format) -> Result<Option<(Vec<u8>, usize)>> {
-        // Blank lines between frames belong to no frame.
+        // Blank lines between frames belong to no frame, and so do an XYZ
+        // file's `#` lines there, as the uncompressed reader skips them.
         loop {
             let Some(end) = self.line_end(self.start)? else {
                 return Ok(None);
             };
             let line = &self.buf[self.start..end];
-            if line.iter().all(|b| b.is_ascii_whitespace()) {
+            if line.iter().all(|b| b.is_ascii_whitespace())
+                || (fmt == Format::Xyz && line.first() == Some(&b'#'))
+            {
                 self.start = end;
                 self.line += 1;
                 continue;

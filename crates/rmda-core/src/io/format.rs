@@ -46,8 +46,8 @@ pub fn is_gzip(path: &Path) -> bool {
         .map_or(false, |n| n.to_ascii_lowercase().ends_with(".gz"))
 }
 
-/// Extension→format map shown in design §8.1. `.lmp` and `.lammps` are not in
-/// it: their content decides.
+/// Extension→format map. `.lmp` and `.lammps` are not in it: their content
+/// decides.
 pub const BY_EXTENSION: &[(&str, Format)] = &[
     ("xyz", Format::Xyz),
     ("dump", Format::LammpsDump),
@@ -83,14 +83,30 @@ pub fn guess_format(path: &Path) -> Result<Format> {
     if head.starts_with("ITEM:") {
         return Ok(Format::LammpsDump);
     }
-    if head.contains("LAMMPS data file") || head.contains(" atoms") || head.contains("atom types") {
+    if head.contains("LAMMPS data file") {
         return Ok(Format::LammpsData);
     }
+    // A first line that is a bare count is XYZ, checked before the data-file
+    // header keywords: an XYZ comment line may well read "256000 atoms".
     if let Some(line) = head.lines().next() {
-        // first line is a bare count -> xyz
         if !line.trim().contains(' ') && line.trim().parse::<usize>().is_ok() {
             return Ok(Format::Xyz);
         }
+    }
+    // A data file's header has `N atoms` / `N atom types` lines (its first
+    // line is a free comment).
+    let header_line = |l: &str, kw: &str| {
+        let l = l.trim();
+        l.strip_suffix(kw).map_or(false, |n| {
+            n.trim().parse::<u64>().is_ok() && n.ends_with(' ')
+        })
+    };
+    if head
+        .lines()
+        .skip(1)
+        .any(|l| header_line(l, "atoms") || header_line(l, "atom types"))
+    {
+        return Ok(Format::LammpsData);
     }
     Err(Error::Unsupported(format!(
         "cannot detect format of {} (ext {:?})",
@@ -251,6 +267,24 @@ mod tests {
         assert!(!is_gzip(&p("frame.data")));
         assert!(!is_gzip(&p("fog.dat")));
         assert!(!is_gzip(&p("archive.gzip")));
+    }
+
+    /// An XYZ comment line that reads like a data-file header line does not
+    /// make the file a data file.
+    #[test]
+    fn an_xyz_comment_mentioning_atoms_is_still_xyz() {
+        let x = write_temp(
+            "rmda_fmt_xyz_atoms",
+            "2\n2 atoms of Cu\nCu 0 0 0\nCu 1 0 0\n",
+        );
+        assert_eq!(guess_format(&x).unwrap(), Format::Xyz);
+        let d = write_temp(
+            "rmda_fmt_noext_data",
+            "# a comment\n\n2 atoms\n1 atom types\n",
+        );
+        assert_eq!(guess_format(&d).unwrap(), Format::LammpsData);
+        let _ = std::fs::remove_file(x);
+        let _ = std::fs::remove_file(d);
     }
 
     /// `.lmp` is a dump in some tools and a data file in others

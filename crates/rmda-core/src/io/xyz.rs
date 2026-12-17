@@ -62,10 +62,9 @@ pub(crate) struct CommentMeta {
     pub(crate) time: Option<f64>,
 }
 
-/// The stand-in box for input with no cell of its own: a 1e30 cube.
-///
-/// Kept for the callers that need to *name* the "no cell" state. The reader
-/// itself does not hand this box to an analysis: see [`infer_cell`].
+/// Edge of a 1e30 Å stand-in cube for input with no cell of its own. Nothing
+/// in RMDA uses it: the reader infers an open box instead (see
+/// [`infer_cell`]). Kept as public API.
 pub const NO_CELL_DEFAULT: f64 = 1e30;
 
 /// Shortest edge an inferred box may have, in ångström.
@@ -447,7 +446,7 @@ fn parse_single_frame_with(cur: &Cursor, opts: &crate::io::ReadOptions) -> Resul
                 }
                 XCol::Type => {
                     s.types[r] = match next_f64(line, &mut at) {
-                        Ok(v) if v >= 1.0 && v.fract() == 0.0 => v as u32,
+                        Ok(v) if v >= 1.0 && v.fract() == 0.0 && v <= u32::MAX as f64 => v as u32,
                         Ok(v) => {
                             return Err(format!("type column holds {v}, not a positive integer"))
                         }
@@ -1017,7 +1016,11 @@ impl XyzWriter {
             let elem = f
                 .type_labels
                 .get((t as usize).saturating_sub(1))
-                .map_or("X", String::as_str);
+                .map(String::as_str)
+                .filter(|l| plain_name(l).is_ok())
+                .unwrap_or("X");
+            // A label that is empty or holds a space would break the row
+            // into the wrong number of tokens; `X` stands in for it.
             // `type` carries the numeric identity, which `species` cannot when
             // the input had no element labels -- a five-component LAMMPS alloy
             // arrives as "X" for every atom, and writing only that back loses
